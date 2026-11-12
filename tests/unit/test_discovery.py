@@ -1,0 +1,277 @@
+import pytest
+
+from baseline.domain.models import (
+    CaseDTO,
+    ClaimDTO,
+    DocumentDTO,
+    EntityRef,
+    Evidence,
+    ExtractionResult,
+    FeedbackDTO,
+)
+from baseline.store.sqlite import SQLiteRepository
+
+
+class Embedder:
+    def encode(self, texts):
+        return [[1.0, 0.0] for _ in texts]
+
+
+class Reviewer:
+    def review(self, cases):
+        from baseline.discovery import ReviewResult
+
+        return ReviewResult(
+            name="共同方法", summary="共同方法", mechanism="共同机制", accepted=True
+        )
+
+
+@pytest.fixture
+def repo(tmp_path):
+    repo = SQLiteRepository(tmp_path / "test.sqlite")
+    for i in range(4):
+        text = f"主体{i}采用共同方法"
+        doc = DocumentDTO(
+            id=f"d{i}",
+            title=text,
+            raw_text=text,
+            normalized_text=text,
+            content_hash=f"hash{i}",
+            origin_group_id=f"origin{i % 2}",
+            source_reliability=3,
+        )
+        repo.save_document(doc)
+        claim = ClaimDTO(
+            id=f"cl{i}",
+            document_id=doc.id,
+            subject=EntityRef(text=f"主体{i}"),
+            predicate="采用",
+            object=EntityRef(text="共同方法"),
+            evidence=Evidence(quote=text, start=0, end=len(text)),
+        )
+        repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim]))
+        repo.save_case(
+            CaseDTO(
+                id=f"c{i}",
+                primary_entity_id=f"e{i}",
+                action="采用共同方法",
+                action_claim_ids=[claim.id],
+                pattern_text="共同方法",
+                source_origin_ids=[doc.origin_group_id],
+            )
+        )
+    return repo
+
+
+def test_promotion_and_stable_id(repo):
+    from baseline.discovery import discover
+
+    ids = discover(repo, Embedder(), Reviewer())
+    pattern = repo.get_pattern(ids[0])
+    assert pattern.status == "active"
+    assert pattern.stats.distinct_primary_entities == 4
+    assert pattern.stats.distinct_origin_groups == 2
+    assert discover(repo, Embedder(), Reviewer()) == ids
+
+
+def test_feedback_replayed_before_promotion(repo):
+    from baseline.discovery import discover
+    from baseline.review import apply_feedback
+
+    pattern_id = discover(repo, Embedder(), Reviewer())[0]
+    apply_feedback(
+        repo,
+        FeedbackDTO(
+            target_type="pattern",
+            target_id=pattern_id,
+            operation="exclude_case",
+            payload={"case_id": "c0"},
+        ),
+    )
+    apply_feedback(
+        repo,
+        FeedbackDTO(
+            target_type="pattern",
+            target_id=pattern_id,
+            operation="mark_counterexample",
+            payload={"case_id": "c1"},
+        ),
+    )
+    apply_feedback(
+        repo,
+        FeedbackDTO(
+            target_type="pattern",
+            target_id=pattern_id,
+            operation="rename_pattern",
+            payload={"name": "人工名称"},
+        ),
+    )
+    discover(repo, Embedder(), Reviewer())
+    pattern = repo.get_pattern(pattern_id)
+    links = {x.case_id: x for x in pattern.case_links}
+    assert links["c0"].membership == "excluded"
+    assert links["c1"].outcome == "against_effect"
+    assert pattern.name == "人工名称"
+    assert pattern.stats.distinct_primary_entities == 3
+    assert pattern.status == "active"
+
+
+def test_cannot_link_prevents_clustering(repo):
+    from baseline.discovery import discover
+    from baseline.review import apply_feedback
+
+    apply_feedback(
+        repo,
+        FeedbackDTO(
+            target_type="case", target_id="c0", operation="cannot_link", payload={"case_id": "c1"}
+        ),
+    )
+    ids = discover(repo, Embedder(), Reviewer())
+    groups = [
+        {x.case_id for x in repo.get_pattern(i).case_links if x.membership == "member"} for i in ids
+    ]
+    assert not any({"c0", "c1"} <= group for group in groups)
+
+
+def test_unknown_origin_and_unreliable_quote_block_promotion(repo):
+    from baseline.discovery import discover
+
+    for doc in repo.list_documents():
+        doc.origin_group_id = None
+        repo.update_document(doc)
+    pid = discover(repo, Embedder(), Reviewer())[0]
+    assert repo.get_pattern(pid).stats.distinct_origin_groups == 0
+    assert repo.get_pattern(pid).status == "candidate"
+    for doc in repo.list_documents():
+        doc.origin_group_id = doc.id
+        doc.normalized_text = "引文已不匹配"
+        repo.update_document(doc)
+    discover(repo, Embedder(), Reviewer())
+    assert repo.get_pattern(pid).status == "candidate"
+
+
+def test_transitive_constraint_conflict_is_explicit_and_no_patterns_written(repo):
+    from baseline.discovery import discover
+    from baseline.review import apply_feedback
+
+    for a, b, op in [
+        ("c0", "c1", "must_link"),
+        ("c1", "c2", "must_link"),
+        ("c0", "c2", "cannot_link"),
+    ]:
+        apply_feedback(
+            repo, FeedbackDTO(target_type="case", target_id=a, operation=op, payload={"case_id": b})
+        )
+    with pytest.raises(ValueError, match="conflicting"):
+        discover(repo, Embedder(), Reviewer())
+    assert repo.list_patterns() == []
+    assert len(repo.list_feedback()) == 3
+
+
+def test_split_survives_repeated_discovery(repo):
+    from baseline.discovery import discover
+    from baseline.review import apply_feedback
+
+    pid = discover(repo, Embedder(), Reviewer())[0]
+    apply_feedback(
+        repo,
+        FeedbackDTO(
+            target_type="pattern",
+            target_id=pid,
+            operation="split_pattern",
+            payload={"case_ids": ["c0", "c1"]},
+        ),
+    )
+    first = discover(repo, Embedder(), Reviewer())
+    second = discover(repo, Embedder(), Reviewer())
+    assert first == second
+    groups = [
+        {x.case_id for x in repo.get_pattern(i).case_links if x.membership == "member"}
+        for i in second
+    ]
+    assert {"c0", "c1"} in groups
+    assert {"c2", "c3"} in groups
+
+
+def test_split_majority_survives_repeated_discovery(repo):
+    from baseline.discovery import discover
+    from baseline.review import apply_feedback
+
+    pid = discover(repo, Embedder(), Reviewer())[0]
+    apply_feedback(
+        repo,
+        FeedbackDTO(
+            target_type="pattern",
+            target_id=pid,
+            operation="split_pattern",
+            payload={"case_ids": ["c0", "c1", "c2"]},
+        ),
+    )
+    first = discover(repo, Embedder(), Reviewer())
+    second = discover(repo, Embedder(), Reviewer())
+    groups = [
+        {x.case_id for x in repo.get_pattern(i).case_links if x.membership == "member"}
+        for i in second
+    ]
+    assert first == second
+    assert {"c0", "c1", "c2"} in groups
+    assert {"c3"} in groups
+
+
+def test_merge_survives_repeated_discovery(repo):
+    from baseline.discovery import discover
+    from baseline.review import apply_feedback
+
+    class SeparateEmbedder:
+        def encode(self, texts):
+            return [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 1.0]]
+
+    ids = discover(repo, SeparateEmbedder(), Reviewer())
+    assert len(ids) == 2
+    apply_feedback(
+        repo,
+        FeedbackDTO(
+            target_type="pattern",
+            target_id=ids[0],
+            operation="merge_patterns",
+            payload={"pattern_id": ids[1]},
+        ),
+    )
+    first = discover(repo, SeparateEmbedder(), Reviewer())
+    second = discover(repo, SeparateEmbedder(), Reviewer())
+    assert first == second
+    assert len(first) == 1
+    assert len(repo.get_pattern(first[0]).case_links) == 4
+
+
+def test_null_source_rating_does_not_block_valid_quotes(repo):
+    from baseline.discovery import discover
+
+    for doc in repo.list_documents():
+        doc.source_reliability = None
+        repo.update_document(doc)
+    pid = discover(repo, Embedder(), Reviewer())[0]
+    assert repo.get_pattern(pid).status == "active"
+
+
+def test_mechanism_rejection_blocks_promotion(repo):
+    from baseline.discovery import discover
+
+    class RejectReviewer(Reviewer):
+        def review(self, cases):
+            result = super().review(cases)
+            result.accepted = False
+            return result
+
+    pid = discover(repo, Embedder(), RejectReviewer())[0]
+    assert repo.get_pattern(pid).status == "candidate"
+
+
+def test_case_needing_review_does_not_promote(repo):
+    from baseline.discovery import discover
+
+    case = repo.get_case("c0")
+    case.review_state = "needs_review"
+    repo.save_case(case)
+    pid = discover(repo, Embedder(), Reviewer())[0]
+    assert repo.get_pattern(pid).status == "candidate"
