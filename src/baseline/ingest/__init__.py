@@ -12,22 +12,24 @@ from baseline.domain.models import ClaimDTO, DocumentDTO, ExtractionResult
 from baseline.domain.ports import Repository
 
 
-def import_text(
-    repo: Repository, title: str, text: str, source_url: str | None = None
-) -> DocumentDTO:
+def _make_document(title: str, text: str, source_url: str | None = None) -> DocumentDTO:
     if not title.strip() or not text.strip():
         raise ValueError("title and text are required")
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    return repo.save_document(
-        DocumentDTO(
-            title=title,
-            raw_text=text,
-            normalized_text=normalized,
-            content_hash=hashlib.sha256(normalized.encode("utf-8")).hexdigest(),
-            source_url=source_url,
-            source_kind="url" if source_url else "text",
-        )
+    return DocumentDTO(
+        title=title,
+        raw_text=text,
+        normalized_text=normalized,
+        content_hash=hashlib.sha256(normalized.encode("utf-8")).hexdigest(),
+        source_url=source_url,
+        source_kind="url" if source_url else "text",
     )
+
+
+def import_text(
+    repo: Repository, title: str, text: str, source_url: str | None = None
+) -> DocumentDTO:
+    return repo.save_document(_make_document(title, text, source_url))
 
 
 def import_url(repo: Repository, url: str) -> DocumentDTO:
@@ -51,7 +53,7 @@ def import_csv(repo: Repository, title: str, text: str, mapping: dict[str, str])
     if not text.strip():
         raise ValueError("CSV text is empty")
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    lines = normalized.splitlines(keepends=True)
+    lines = io.StringIO(normalized, newline="").readlines()
     reader = csv.DictReader(io.StringIO(normalized, newline=""))
     if not reader.fieldnames or not set(mapping.values()) <= set(reader.fieldnames):
         raise ValueError("CSV mapping refers to missing columns")
@@ -81,7 +83,10 @@ def import_csv(repo: Repository, title: str, text: str, mapping: dict[str, str])
         )
     if not claims:
         raise ValueError("CSV contains no data rows")
-    doc = import_text(repo, title, text)
+    candidate = _make_document(title, text)
+    doc = repo.save_document(candidate)
+    if doc.id != candidate.id:
+        return doc
     for claim in claims:
         claim.document_id = doc.id
     repo.save_extraction(ExtractionResult(document_id=doc.id, extractor_id="csv", claims=claims))

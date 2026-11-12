@@ -23,6 +23,7 @@ def parse_result(payload, document_id, text, extractor_id, prompt_version):
         if not isinstance(claim, dict):
             raise TypeError("invalid claim")
         claim["document_id"] = document_id
+        claim.pop("id", None)
         evidence = claim.get("evidence")
         if isinstance(evidence, dict):
             quote = evidence.get("quote")

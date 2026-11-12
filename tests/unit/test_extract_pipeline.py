@@ -102,3 +102,20 @@ def test_extraction_persists_origin_hint(tmp_path):
     result["origin_hint"] = "创始人访谈"
     extract_document(repo, doc.id, FixtureExtractor({"甲推出工具。": result}))
     assert repo.get_document(doc.id).origin_hint == "创始人访谈"
+
+
+def test_provider_ignores_claim_ids_supplied_by_model(tmp_path):
+    repo = SQLiteRepository(tmp_path / "db.sqlite")
+    first_doc = import_text(repo, "第一篇", "甲推出工具。")
+    first_result = payload("甲推出工具")
+    extract_document(repo, first_doc.id, FixtureExtractor({"甲推出工具。": first_result}))
+    existing_id = repo.list_claims(first_doc.id)[0].id
+    second_doc = import_text(repo, "第二篇", "另一篇：甲推出工具。")
+    second_result = payload("甲推出工具")
+    second_result["claims"][0]["id"] = existing_id
+    result = extract_document(
+        repo, second_doc.id, FixtureExtractor({"另一篇：甲推出工具。": second_result})
+    )
+    assert result.claims[0].id is None
+    assert repo.list_claims(first_doc.id)[0].id == existing_id
+    assert repo.list_claims(second_doc.id)[0].id != existing_id

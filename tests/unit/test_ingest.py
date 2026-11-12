@@ -58,3 +58,47 @@ def test_csv_column_mapping_preserves_metric_scope_and_evidence(repo):
         "definition": "subscription revenue",
     }
     assert doc.normalized_text[claim.evidence.start : claim.evidence.end] == claim.evidence.quote
+
+
+def test_csv_reimport_preserves_existing_claims_and_case_drafts(repo):
+    from baseline.extract import FixtureExtractor, extract_document
+
+    text = "company,metric,value\n甲,MRR,8000\n"
+    doc = import_text(repo, "数据", text)
+    fixture = {
+        "claims": [
+            {
+                "subject": {"text": "甲"},
+                "predicate": "报告",
+                "object": {"text": "8000"},
+                "evidence": {"quote": "甲,MRR,8000"},
+            }
+        ],
+        "case_drafts": [
+            {
+                "subject_text": "甲",
+                "action": "报告",
+                "claim_refs": [{"claim_index": 0, "role": "action"}],
+            }
+        ],
+    }
+    extract_document(repo, doc.id, FixtureExtractor({text: fixture}))
+    old_claims = repo.list_claims(doc.id)
+    old_drafts = repo.list_case_drafts(doc.id)
+    existing = import_csv(
+        repo, "数据", text, {"subject": "company", "metric": "metric", "value": "value"}
+    )
+    assert existing.id == doc.id
+    assert repo.list_claims(doc.id) == old_claims
+    assert repo.list_case_drafts(doc.id) == old_drafts
+
+
+def test_csv_unicode_line_separator_stays_in_row(repo):
+    text = "subject,metric,value\nA,MRR,1\u2028x\nB,MRR,2\n"
+    doc = import_csv(
+        repo, "数据", text, {"subject": "subject", "metric": "metric", "value": "value"}
+    )
+    first, second = repo.list_claims(doc.id)
+    assert first.evidence.quote == "A,MRR,1\u2028x"
+    assert second.evidence.quote == "B,MRR,2"
+    assert doc.normalized_text[second.evidence.start : second.evidence.end] == "B,MRR,2"
