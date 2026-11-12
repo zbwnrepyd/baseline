@@ -132,6 +132,9 @@ def apply_feedback(repo: Repository, feedback: FeedbackDTO) -> None:
     """Append a validated human decision; discovery replays it on the next run."""
     feedback = feedback.model_copy(deep=True)
     feedback.operation = ALIASES.get(feedback.operation, feedback.operation)
+    if feedback.operation in {"merge_cases", "split_case"}:
+        repo.apply_case_feedback(feedback)
+        return
     if feedback.operation in UPSTREAM_OPERATIONS:
         prepared = _prepare_upstream(repo, feedback)
         if feedback.target_type == "claim":
@@ -161,6 +164,10 @@ def apply_feedback(repo: Repository, feedback: FeedbackDTO) -> None:
             raise LookupError("link feedback refers to a missing case")
     elif feedback.target_type != "pattern" or not repo.get_pattern(feedback.target_id):
         raise LookupError("feedback refers to a missing pattern")
+    if feedback.operation in {"exclude_case", "include_case", "mark_counterexample"}:
+        pattern = repo.get_pattern(feedback.target_id)
+        if not any(link.case_id == feedback.payload["case_id"] for link in pattern.case_links):
+            raise ValueError("case is not linked to pattern")
     if feedback.operation in {"split_pattern", "merge_patterns"}:
         pattern = repo.get_pattern(feedback.target_id)
         members = {link.case_id for link in pattern.case_links if link.membership == "member"}

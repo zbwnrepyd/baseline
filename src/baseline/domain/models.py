@@ -146,6 +146,8 @@ class ExtractionResult(BaseModel):
 
 class CaseDTO(BaseModel):
     id: str = Field(default_factory=new_id)
+    status: Literal["active", "superseded"] = "active"
+    superseded_by: str | None = None
     primary_entity_id: str
     subject_name: str = ""
     actor_person_ids: list[str] = Field(default_factory=list)

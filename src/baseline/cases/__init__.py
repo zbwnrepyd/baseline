@@ -60,8 +60,9 @@ def build_for_document(repo: Repository, document_id: str) -> list[str]:
     entities = {entity.id: entity for entity in repo.list_entities()}
     aliases = repo.list_entity_aliases()
     feedback = repo.list_feedback()
-    protected = {f.target_id for f in feedback if f.target_type == "case"
-                 and f.operation in ("merge_cases", "split_case")}
+    protected = {case_id for f in feedback if f.target_type == "case"
+                 and f.operation in ("merge_cases", "split_case")
+                 for case_id in f.payload.get("_case_ids", [f.target_id])}
     result = []
     drafts = repo.list_case_drafts(document_id)
     for stored in drafts:
@@ -83,6 +84,8 @@ def build_for_document(repo: Repository, document_id: str) -> list[str]:
         entity_id = next(iter(entity_ids))
         old = repo.get_case(stored.case_id) if stored.case_id else None
         if old is not None and old.primary_entity_id != entity_id:
+            if old.id in protected:
+                raise ValueError("entity change conflicts with case feedback; review required")
             other_action_ids = [claim_id for claim_id in old.action_claim_ids
                                 if claim_id not in {claim.id for claim in actions}]
             other_entities = {claim.subject.entity_id for claim_id in other_action_ids
