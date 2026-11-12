@@ -111,3 +111,25 @@ def test_entity_alias_origin_hint_and_draft_binding_are_persisted(tmp_path):
     saved.subject.entity_id = entity.id
     db.save_claim(saved)
     assert db.get_claim(saved.id).subject.entity_id == entity.id
+
+
+def test_untrusted_claim_id_cannot_overwrite_another_document(tmp_path):
+    from baseline.store.sqlite import SQLiteRepository
+
+    db = SQLiteRepository(tmp_path / "baseline.sqlite3")
+    first_doc = db.save_document(document())
+    first_id = db.save_extraction(
+        ExtractionResult(document_id=first_doc.id, claims=[claim(first_doc.id, "推出", "工具")])
+    )[0]
+    text = "报道：甲推出工具并提高价格。"
+    second_doc = db.save_document(
+        DocumentDTO(title="另一篇", raw_text=text, normalized_text=text, content_hash="hash-2")
+    )
+    injected = claim(second_doc.id, "推出", "工具")
+    injected.id = first_id
+    injected.evidence.start = 3
+    injected.evidence.end = 14
+    second_id = db.save_extraction(ExtractionResult(document_id=second_doc.id, claims=[injected]))[0]
+    assert second_id != first_id
+    assert db.get_claim(first_id).document_id == first_doc.id
+    assert db.get_claim(second_id).document_id == second_doc.id

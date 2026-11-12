@@ -184,7 +184,7 @@ class SQLiteRepository:
                 if valid_quote and len(matches) == 1:
                     claim.id = matches.pop().id
                 else:
-                    claim.id = claim.id or new_id()
+                    claim.id = new_id()
                     if len(matches) > 1:
                         claim.review_state = "needs_review"
                 claim_ids.append(claim.id)
