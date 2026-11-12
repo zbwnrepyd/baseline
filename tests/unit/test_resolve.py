@@ -29,14 +29,41 @@ def test_source_group_feedback_is_replayed_and_unknown_remains_unknown(tmp_path)
     assert repo.get_document(doc.id).origin_group_id == "source"
 
 
-def test_same_origin_hint_collapses_reposts(tmp_path):
+def test_unverified_origin_hints_remain_candidates(tmp_path):
     from baseline.resolve import resolve_document
 
     repo = SQLiteRepository(tmp_path / "db")
     docs = [repo.save_document(DocumentDTO(title=str(i), raw_text=str(i), normalized_text=str(i),
-                                           content_hash=str(i), origin_hint="Original source"))
-            for i in range(2)]
+                                           content_hash=str(i), origin_hint=hint))
+            for i, hint in enumerate(("Source A", "Source B"))]
     for doc in docs:
         resolve_document(repo, doc.id)
-    assert repo.get_document(docs[0].id).origin_group_id == repo.get_document(docs[1].id).origin_group_id
-    assert repo.get_document(docs[0].id).origin_group_id is not None
+    for doc in docs:
+        stored = repo.get_document(doc.id)
+        assert stored.origin_hint == doc.origin_hint
+        assert stored.origin_group_id is None
+
+
+def test_explicit_origin_group_survives_resolution_with_hint(tmp_path):
+    from baseline.resolve import resolve_document
+
+    repo = SQLiteRepository(tmp_path / "db")
+    doc = repo.save_document(DocumentDTO(title="one", raw_text="a", normalized_text="a",
+                                         content_hash="a", origin_hint="unverified",
+                                         origin_group_id="verified"))
+    resolve_document(repo, doc.id)
+    assert repo.get_document(doc.id).origin_group_id == "verified"
+
+
+def test_previous_automatically_derived_origin_is_removed(tmp_path):
+    from uuid import NAMESPACE_URL, uuid5
+
+    from baseline.resolve import resolve_document
+
+    repo = SQLiteRepository(tmp_path / "db")
+    legacy_id = str(uuid5(NAMESPACE_URL, "baseline:origin:unverified"))
+    doc = repo.save_document(DocumentDTO(title="one", raw_text="a", normalized_text="a",
+                                         content_hash="a", origin_hint="Unverified",
+                                         origin_group_id=legacy_id))
+    resolve_document(repo, doc.id)
+    assert repo.get_document(doc.id).origin_group_id is None

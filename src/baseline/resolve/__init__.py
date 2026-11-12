@@ -20,10 +20,10 @@ def resolve_document(repo: Repository, document_id: str) -> None:
                        and f.target_id == document_id and f.operation == "set_origin_group"]
     if origin_feedback:
         document.origin_group_id = origin_feedback[-1].payload.get("origin_group_id")
-    elif document.origin_group_id is None and document.origin_hint:
-        hint = _key(document.origin_hint)
-        if hint:
-            document.origin_group_id = str(uuid5(NAMESPACE_URL, "baseline:origin:" + hint))
+    elif document.origin_hint:
+        legacy_id = str(uuid5(NAMESPACE_URL, "baseline:origin:" + _key(document.origin_hint)))
+        if document.origin_group_id == legacy_id:
+            document.origin_group_id = None
     repo.update_document(document)
 
     entities = repo.list_entities()
