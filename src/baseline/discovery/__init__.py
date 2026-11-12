@@ -242,20 +242,22 @@ def discover(
                 tags = payload["tags"]
         members = [by_id[x.case_id] for x in links.values() if x.membership == "member"]
         evidence = [_evidence(repo, case, active_claims) for case in members]
-        origins = set().union(*(origin for _, origin, _, _ in evidence)) if evidence else set()
-        observed_count = sum(observed for _, _, observed, _ in evidence)
+        valid_members = [case for case, item in zip(members, evidence, strict=True) if item[0]]
+        valid_evidence = [item for item in evidence if item[0]]
+        origins = set().union(*(origin for _, origin, _, _ in valid_evidence))
+        observed_count = sum(observed for _, _, observed, _ in valid_evidence)
         evidence_level = (
             "comparative_evidence"
-            if any(comparative for _, _, _, comparative in evidence)
+            if any(comparative for _, _, _, comparative in valid_evidence)
             else "observational_outcomes"
             if observed_count
             else "pattern_only"
         )
         stats = PatternStats(
-            distinct_primary_entities=len({c.primary_entity_id for c in members}),
+            distinct_primary_entities=len({c.primary_entity_id for c in valid_members}),
             distinct_origin_groups=len(origins),
             cases_with_observed_outcomes=observed_count,
-            cases_without_outcomes=len(members) - observed_count,
+            cases_without_outcomes=len(valid_members) - observed_count,
         )
         active = (
             review.accepted
