@@ -75,6 +75,7 @@ def test_fixture_demo_produces_traceable_baseline_and_preserves_exclusion(tmp_pa
         "payload": {"case_id": case_id},
     }
     assert client.post("/api/feedback", json=feedback).status_code == 200
+    assert client.get(f"/api/patterns/{active['id']}").json()["status"] == "disputed"
     assert client.post("/api/discover", json={"mode": "fixture"}).status_code == 200
     updated = client.get(f"/api/patterns/{active['id']}").json()
     assert (
@@ -94,3 +95,37 @@ def test_live_processing_requires_explicit_model_configuration(tmp_path, monkeyp
     response = client.post("/api/process", json={"document_id": document["id"], "mode": "live"})
     assert response.status_code == 400
     assert "MODEL_BASE_URL" in response.json()["detail"]
+
+
+def test_reprocessing_invalidates_published_patterns_until_rediscovery(tmp_path):
+    from baseline.api.server import create_app
+
+    client = TestClient(create_app(repository=SQLiteRepository(tmp_path / "reprocess.sqlite3")))
+    assert client.post("/api/demo").status_code == 200
+    pattern = next(
+        item for item in client.get("/api/patterns").json() if item["status"] == "active"
+    )
+    document = client.get("/api/documents").json()[0]
+    assert (
+        client.post(
+            "/api/process", json={"document_id": document["id"], "mode": "fixture"}
+        ).status_code
+        == 200
+    )
+    assert client.get(f"/api/patterns/{pattern['id']}").json()["status"] == "disputed"
+    assert client.post("/api/discover", json={"mode": "fixture"}).status_code == 200
+    assert client.get(f"/api/patterns/{pattern['id']}").json()["status"] == "active"
+
+
+def test_case_drafts_can_be_inspected_for_manual_split(tmp_path):
+    from baseline.api.server import create_app
+
+    client = TestClient(create_app(repository=SQLiteRepository(tmp_path / "drafts.sqlite3")))
+    assert client.post("/api/demo").status_code == 200
+    case = client.get("/api/cases").json()[0]
+    drafts = client.get(f"/api/cases/{case['id']}/drafts")
+    assert drafts.status_code == 200
+    assert len(drafts.json()) == 1
+    assert drafts.json()[0]["case_id"] == case["id"]
+    assert drafts.json()[0]["draft"]["id"]
+    assert client.get("/api/cases/missing/drafts").status_code == 404

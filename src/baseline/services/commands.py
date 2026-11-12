@@ -3,7 +3,7 @@ import os
 
 import httpx
 
-from baseline.domain.models import DocumentDTO
+from baseline.domain.models import DocumentDTO, FeedbackDTO
 from baseline.domain.ports import Repository
 
 
@@ -88,6 +88,26 @@ class CommandService:
             raise ValueError("title and text are required")
         return import_text(self.repository, title, text, source_url)
 
+    def invalidate_patterns(self, pattern_ids: set[str] | None = None) -> None:
+        for pattern in self.repository.list_patterns():
+            if pattern.status == "active" and (pattern_ids is None or pattern.id in pattern_ids):
+                pattern.status = "disputed"
+                pattern.version += 1
+                self.repository.save_pattern(pattern)
+
+    def record_feedback(self, feedback: FeedbackDTO) -> None:
+        from baseline.review import apply_feedback
+
+        apply_feedback(self.repository, feedback)
+        if feedback.target_type == "pattern":
+            affected = {feedback.target_id}
+            other = feedback.payload.get("pattern_id")
+            if isinstance(other, str):
+                affected.add(other)
+            self.invalidate_patterns(affected)
+        else:
+            self.invalidate_patterns()
+
     def process(self, document_id: str, mode: str) -> dict:
         from baseline.cases import build_for_document
         from baseline.extract import FixtureExtractor, extract_document
@@ -104,6 +124,9 @@ class CommandService:
             extractor = CompatibleExtractor(base_url=base_url, model=model, api_key=api_key)
         else:
             raise ValueError("mode must be fixture or live")
+        if self.repository.get_document(document_id) is None:
+            raise LookupError(f"document not found: {document_id}")
+        self.invalidate_patterns()
         result = extract_document(self.repository, document_id, extractor)
         resolve_document(self.repository, document_id)
         replay_upstream_feedback(self.repository)

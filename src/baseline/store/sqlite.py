@@ -143,6 +143,7 @@ class SQLiteRepository:
 
     def save_extraction(self, result: ExtractionResult) -> list[str]:
         with self._session() as db:
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT payload FROM documents WHERE id = ?", (result.document_id,)
             ).fetchone()
@@ -357,6 +358,8 @@ class SQLiteRepository:
         if feedback.target_type != "case" or feedback.operation not in {"merge_cases", "split_case"}:
             raise ValueError("invalid case feedback")
         with self._session() as db:
+            db.execute("BEGIN IMMEDIATE")
+
             def get_case(case_id: str) -> CaseDTO:
                 row = db.execute("SELECT payload FROM cases WHERE id = ?", (case_id,)).fetchone()
                 if not row:

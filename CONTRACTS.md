@@ -268,3 +268,11 @@ Contract Freeze 后：
 - `QueryService` 支持 `get_baseline` 及 Pattern 状态、Case 主体筛选；四个 MCP 工具仍为只读。HTTP API 以 Pydantic DTO 导出 OpenAPI，前端不直接访问存储。错误通过非成功状态码返回可读信息。
 - HTTP 路由：`GET /api/health`；`GET/POST /api/documents`；`GET /api/documents/{id}`；`POST /api/process`；`GET /api/claims`；`GET /api/cases`、`GET /api/cases/{id}`；`POST /api/discover`；`GET /api/patterns`、`GET /api/patterns/{id}`；`POST /api/feedback`；`GET /api/evidence/{claim_id}`；`GET /api/search`。上传、URL、CSV 使用明确的请求类型并保留原文。
 - 反馈 P0 包括原 §2.4 的操作、`set_origin_group`、`include_case`。`rename`、`retag`、`mark_case_counterexample`、`mark_case_irrelevant`、`mark_case_support` 分别映射到 `rename_pattern`、`retag_pattern`、`mark_counterexample`、`exclude_case`、`include_case`。
+
+
+## 9. 已实现的案例结构反馈边界
+
+- `CaseDTO.status` 为 `active` 或 `superseded`，合并后的旧 Case 保留并指向 `superseded_by`；默认 Case 列表仅返回 active，按 ID 可读取历史。
+- `POST /api/feedback` 的 `merge_cases` 使用目标 Case 的 ID 和 `payload.case_id`（被合并 Case）；`split_case` 使用目标 Case 的 ID 和 `payload.draft_ids`（迁出的草稿）。可通过 `GET /api/cases/{id}/drafts` 获取草稿 ID。SQLite 在一笔事务中保存反馈、关联与草稿绑定。
+- 当前只支持同主体、证据可由已绑定草稿完整解释的 Case；已有 Pattern 关联、已有 Case 反馈、共享证据、重复结构调整等情形明确拒绝，尚未实现复杂关联迁移和界面。保护中的草稿重抽无法唯一匹配或结构发生变化时回滚并报告，不静默覆盖人工决定。
+- 正文和 URL 可通过 HTTP 导入；CSV 的导入函数已实现，但当前尚未暴露 CSV 或文件上传 HTTP 接口。

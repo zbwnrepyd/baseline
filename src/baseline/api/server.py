@@ -6,7 +6,14 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from baseline.domain.models import CaseDTO, ClaimDTO, DocumentDTO, FeedbackDTO, PatternDTO
+from baseline.domain.models import (
+    CaseDTO,
+    ClaimDTO,
+    DocumentDTO,
+    FeedbackDTO,
+    PatternDTO,
+    StoredCaseDraft,
+)
 from baseline.domain.ports import Repository
 from baseline.services.commands import CommandService
 from baseline.services.query import QueryService
@@ -82,6 +89,19 @@ def create_app(repository: Repository | None = None) -> FastAPI:
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.get("/api/cases/{case_id}/drafts", response_model=list[StoredCaseDraft])
+    def get_case_drafts(case_id: str) -> list[StoredCaseDraft]:
+        try:
+            service.get_case(case_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return [
+            draft
+            for doc in repo.list_documents()
+            for draft in repo.list_case_drafts(doc.id)
+            if draft.case_id == case_id
+        ]
+
     @app.get("/api/patterns", response_model=list[PatternDTO])
     def search_patterns(
         query: str = "", limit: int = Query(default=100, ge=1, le=100), status: str | None = None
@@ -130,10 +150,8 @@ def create_app(repository: Repository | None = None) -> FastAPI:
 
     @app.post("/api/feedback")
     def feedback(body: FeedbackDTO) -> dict:
-        from baseline.review import apply_feedback
-
         try:
-            apply_feedback(repo, body)
+            commands.record_feedback(body)
             return {"id": body.id, "status": "recorded"}
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
