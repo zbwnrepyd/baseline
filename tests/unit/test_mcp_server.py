@@ -37,6 +37,16 @@ class QueryFixture:
             )
         ]
 
+    def get_case(self, case_id):
+        if case_id != "case-1":
+            raise ValueError("Case not found")
+        return CaseDTO(
+            id=case_id,
+            primary_entity_id="entity-1",
+            action="推出免费工具",
+            action_claim_ids=["claim-1"],
+        )
+
     def get_evidence(self, claim_id):
         if claim_id != "claim-1":
             raise ValueError(f"Claim not found: {claim_id}")
@@ -59,7 +69,10 @@ def test_stdio_tools_return_serializable_results_and_evidence():
             await client.initialize()
             tools = await client.list_tools()
             assert {tool.name for tool in tools.tools} == {
-                "search_baselines", "get_baseline", "search_cases", "get_evidence"
+                "search_baselines",
+                "get_baseline",
+                "search_cases",
+                "get_evidence",
             }
 
             patterns = await client.call_tool(
@@ -68,6 +81,7 @@ def test_stdio_tools_return_serializable_results_and_evidence():
             assert patterns.structured_content["results"][0]["id"] == "pattern-1"
             pattern = await client.call_tool("get_baseline", {"pattern_id": "pattern-1"})
             assert pattern.structured_content["case_links"][0]["case_id"] == "case-1"
+            assert pattern.structured_content["cases"][0]["action_claim_ids"] == ["claim-1"]
             cases = await client.call_tool(
                 "search_cases", {"query": "工具", "limit": 3, "entity_id": "entity-1"}
             )

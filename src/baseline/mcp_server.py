@@ -25,9 +25,15 @@ def create_server(service: QueryService) -> MCPServer:
 
     @server.tool(annotations=read_only)
     def get_baseline(pattern_id: str) -> dict[str, Any]:
-        """Get a pattern and its linked case IDs."""
+        """Get a pattern, linked cases, and their source claim IDs."""
         try:
-            return service.get_baseline(pattern_id).model_dump(mode="json")
+            pattern = service.get_baseline(pattern_id)
+            result = pattern.model_dump(mode="json")
+            result["cases"] = [
+                service.get_case(link.case_id).model_dump(mode="json")
+                for link in pattern.case_links
+            ]
+            return result
         except (ValueError, LookupError) as exc:
             raise ToolError(str(exc)) from exc
 

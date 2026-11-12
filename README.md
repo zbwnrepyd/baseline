@@ -1,0 +1,49 @@
+# Baseline 证据研究台
+
+将文章中的陈述整理为可追溯的案例和模式，并保留人工审核记录。前端与后端通过 HTTP API 分离；CLI 与只读 MCP 使用同一套后端服务和 SQLite 数据。
+
+## 本地运行
+
+需要 Python 3.12、[uv](https://docs.astral.sh/uv/) 和 Node.js。以下命令分别在项目根目录的两个终端运行：
+
+```bash
+uv sync
+uv run baseline init
+uv run baseline serve-api
+```
+
+```bash
+npm ci --prefix web
+npm run dev --prefix web
+```
+
+打开 Vite 输出的本地地址。首页「加载演示数据」使用四份明确标注的虚构资料；它不是模型抽取结果。后端默认监听 `127.0.0.1:8000`，前端默认将 `/api` 代理到该地址。如需变更，可设置前端环境变量 `VITE_API_URL`。数据库默认为 `data/baseline.sqlite3`，可通过 `BASELINE_DB_PATH` 指定其他位置。
+
+## 真实模型
+
+在运行后端的终端中设置兼容 OpenAI Chat Completions 的服务地址和模型名；需要认证时在环境中另行设置 `MODEL_API_KEY`：
+
+```bash
+export MODEL_BASE_URL='https://your-provider.example/v1'
+export MODEL_NAME='your-model-name'
+uv run baseline serve-api
+```
+
+地址和名称只是占位示例。选择 Live 后，输入文章会发送至所配置的模型服务。真实模式的模式发现还需要安装可选依赖 `uv sync --extra discovery`，首次使用时嵌入模型可能需要下载。没有配置模型时不会自动伪造真实抽取；演示模式也不能处理任意文章。
+
+## 命令与接口
+
+- `uv run baseline process --pending --mode live`：处理待处理文档。也可指定 `--document-id`。
+- `uv run baseline discover --mode live`：对已有案例发现模式；`fixture` 仅适用于演示数据。
+- `uv run baseline serve-mcp`：启动标准输入输出 MCP 服务，提供模式、案例和来源证据的只读查询。
+- 本地 API 文档：启动后访问 `http://127.0.0.1:8000/docs`。
+- 检查：`uv run pytest -q`、`uv run ruff check .`、`npm run build --prefix web`。
+
+人工标记排除、重新纳入、反例、重命名，以及模式级合并/拆分等决定会保存并在重新发现时重放。来源分组须经过人工确认；未知来源不会自动算作独立信源。陈述有来源不代表内容已证实，模式晋级也不证明效果或因果关系。
+
+## 当前限制
+
+- 尚未验证真实模型服务或真实文章的端到端抽取质量；模型地址和密钥由使用者配置。
+- 案例级人工合并、拆分及其原子化关系迁移尚未实现；模式级合并、拆分与案例排除不等同于此功能。
+- 人工上游修正会在重抽与主体解析后重放；如果无法唯一匹配原陈述，系统会报错并要求人工处理。当前重放尚不是批量事务。
+- 本地示例文档和数据库不会加入 Git。演示结果只用于检查产品流程，不代表真实业务判断。

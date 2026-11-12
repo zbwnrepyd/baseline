@@ -48,6 +48,7 @@ class Repository(Protocol):
 
 
 class QueryService(Protocol):
+    def get_case(self, case_id: str) -> CaseDTO: ...
     def search_cases(
         self, query: str, limit: int = 10, entity_id: str | None = None
     ) -> list[CaseDTO]: ...
