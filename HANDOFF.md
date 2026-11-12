@@ -1,11 +1,13 @@
 # Baseline — 派发与交接
 
+此文是后续任务可复用的协作模板；当前能力和未完成项见 `README.md`，既有架构见 `ARCHITECTURE.md`。不要重做首次开发的 Wave。
+
 ## 1. 任务书模板（主 Agent 填好后发给子 Agent）
 
 ```text
 你是 Baseline 项目的 Agent <A/B/C/D>，负责 <模块名>。
 
-工作区：<worktree 路径>，分支 agent/<x>，基于 tag contract-v1。
+工作区：<worktree 路径>，分支 agent/<x>，基于派发时确认的当前主分支或指定契约提交。
 先读 AGENTS.md，再读 CONTRACTS.md 中与你相关的部分，以及 PARALLEL_PLAN.md 里你的那一节。
 
 目标：<一两句话，说明做完后系统多了什么能力>
@@ -14,7 +16,7 @@
 输出：<你实现哪些 Protocol，写入哪些数据>
 
 只可修改：<路径列表>
-只读：src/baseline/domain/、src/baseline/store/、tests/fixtures/shared/
+只读：src/baseline/domain/、src/baseline/store/，以及已存在的共享 fixture。
 
 完成标准：
 - <具体测试名> 通过
@@ -42,33 +44,26 @@ Agent：<A/B/C/D>　分支：agent/<x>　最后一个 commit：<hash>
 
 ```bash
 # 派发：每个子 Agent 一个 worktree
-git worktree add ../baseline-a -b agent/a contract-v1
+git worktree add ../baseline-new -b agent/new main
 
 # 合入前检查是否只改了自己的路径
-git diff --name-only main...agent/a
+git diff --name-only main...agent/new
 
 # 合入门禁：测试通过才提交
-git merge --no-ff --no-commit agent/a
+git merge --no-ff --no-commit agent/new
 uv run pytest -q
 uv run ruff check .
-git commit            # 不通过则 git merge --abort
+# 门禁通过后按当前任务的提交授权集成；失败时先检查工作区，避免覆盖原有改动。
 
-# 契约变更后：主 Agent 打新 tag，子 Agent 同步
-git tag contract-v2
-git rebase main       # 在子 Agent 的 worktree 里执行
 ```
+
+只有任务确实需要契约版本时，才由主 Agent 决定标签并通知子 Agent；更新子分支前先检查工作区和已有提交，再按任务需要选择 rebase 或其他集成方式。
 
 ## 4. 合入顺序
 
-A（导入与抽取）→ B（实体与 Case）→ C（发现与反馈）→ D（UI 与 MCP）。
-D 合入时让 Web 调用真实 HTTP API，并把 MCP 的测试替身换成真实 `services/`。
+初始链路已集成。新任务按契约 → 各模块 → 服务集成 → 端到端验证的依赖顺序合入；Web 使用 HTTP API，MCP 注入实际查询服务。
 全部合入后跑一次完整演示：导入 fixture → process → discover → 人工排除一个 Case → 重跑 → MCP 查询取回证据。
 
-## 5. `ARCHITECTURE.md`（验收通过后由主 Agent 生成）
+## 5. 架构说明
 
-内容来自真实代码，不超过两页：
-
-- 一张模块依赖图，由实际 import 关系得出。
-- 一条数据从 Document 到 Baseline 的完整例子，带真实 ID。
-- 五条架构性质各自对应的测试名和通过结果。
-- 并行开发记录：几个 Agent、各自改了多少文件、合入时发生了几次契约变更。
+影响架构或运行方式时，按当前代码与验证结果更新已有 `ARCHITECTURE.md`；不要把未验证的目标写成现状。

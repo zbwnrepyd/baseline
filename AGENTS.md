@@ -4,10 +4,10 @@
 
 ## 必读顺序
 
-1. `BASELINE_SPEC.md`：目标、功能与验收。
-2. `CONTRACTS.md`：类型、数据库与模块接口。
-3. `PARALLEL_PLAN.md`：任务、文件所有权、集成顺序。
-4. `HANDOFF.md`：任务书与交接报告模板、git 命令。
+1. `README.md`：当前运行方法、能力与限制。
+2. `BASELINE_SPEC.md`：目标、功能与验收。
+3. `CONTRACTS.md`：类型、数据库与模块接口。
+4. `PARALLEL_PLAN.md` 和 `HANDOFF.md`：任务分工与交接模板。
 
 冲突优先级：用户最新明确要求 > `CONTRACTS.md` > `BASELINE_SPEC.md` > 模块实现习惯。
 根目录若还有 `REVISIONS.md`，说明它尚未合入，主 Agent 先把它合入上面三份文档再做别的。
@@ -24,17 +24,13 @@
 - 人工设过的字段和关系以反馈日志为准，每次自动运行最后重放；其余派生数据照常重算。
 - Pattern → Case → Claim → Document 逐层可反查。
 
-## 架构性质（每条都有检查）
+## 架构目标与现有检查
 
-| 性质 | 检查 |
-|---|---|
-| 契约先行：业务模块只依赖 `domain/` 的 DTO 和 Protocol，彼此不 import | `test_boundaries` |
-| 逐层可回溯：任一 Pattern 能一路查到原文引句 | `baseline inspect --pattern-id`、`test_e2e_traceability` |
-| 重跑稳定：重复运行不改 ID，重抽不丢人工反馈 | `test_rerun_idempotent`、`test_reextract_keeps_feedback` |
-| 模型可替换：fixture 与 live 走同一条代码路径，换模型只改 `.env` | 两种模式跑同一组集成测试 |
-| 单一业务服务：HTTP API、CLI、MCP 只调用 `services/`；Web 前端只调用 HTTP API，不直接访问数据库 | `test_boundaries`、API 集成测试 |
-
-架构好坏按这五条判断。不为了显得先进而增加组件。
+- 契约先行：业务模块应只依赖 `domain/` 的 DTO 和 Protocol，彼此不直接 import；共享接口由主 Agent 管理。尚无自动模块边界检查，需补齐。
+- 逐层可回溯：`tests/integration/test_api.py` 验证演示的案例到原文证据；`tests/unit/test_mcp_server.py` 验证 MCP 读取。它们不证明任意数据均已验证。
+- 重跑稳定：重复运行不改 ID，重抽不丢人工反馈。`tests/unit/test_review.py`、`tests/unit/test_review_cases.py` 和 `tests/unit/test_discovery.py` 覆盖部分场景；其余限制见 README。
+- 模型可替换：fixture 与 live 走同一条代码路径，换模型只改配置。当前共用抽取编排，但 live 配置来自进程环境变量，`.env` 不会自动加载；真实模型尚未完成端到端验证。
+- 单一业务服务：HTTP API、CLI、MCP 应只调用 `services/`；Web 前端只调用 HTTP API。CLI 当前也直接使用 Repository，尚未完全满足该目标。不要为了增加组件而增加复杂度。
 
 ## 工程风格
 
@@ -47,10 +43,10 @@
 
 ## 协作
 
-- 主 Agent 拥有 `domain/`、`store/`、`services/`、迁移、CLI、`tests/fixtures/shared/`、`tests/integration/` 和集成。
+- 主 Agent 拥有 `domain/`、`store/`、`services/`、迁移、CLI、共享 fixture（如创建）、`tests/integration/` 和集成。
 - 子 Agent 只改任务书列出的路径，在自己的 worktree 和分支上工作。需要改共享契约时写进交接报告或直接告诉主 Agent，不自己改。
 - 子 Agent 只交付自己的模块和测试，不重新实现别人的模块。
-- 顺序：Wave 0（含 Step 0）→ 打 `contract-v1` → Wave 1 并行 → 逐个合入 → 端到端验收 → 生成 `ARCHITECTURE.md`。
+- 新任务基于当前主分支和现有契约拆分；共享契约先协调，再并行实现、逐步集成并更新现有 `ARCHITECTURE.md`。原始 Wave 计划仅供背景参考。
 - 每合入一个模块就跑一次测试，不等全部完成才第一次运行。
 - 合理的技术选择自行决定，在 README 记一句理由。
 - 任务结束时按 `HANDOFF.md` 的模板写交接报告。
@@ -62,8 +58,7 @@ uv sync
 uv run pytest -q
 uv run ruff check .
 uv run baseline init
-uv run baseline process --pending --mode fixture
-uv run baseline discover
+uv run baseline discover --mode fixture
 uv run baseline serve-api
 npm --prefix web install
 npm --prefix web run dev
@@ -73,4 +68,4 @@ npm --prefix web run dev
 
 ## 完成定义
 
-用户能导入文档并看到三元组与来源；系统能组装 Case、发现模式、按门槛激活 Baseline；人工排除或拆分后重跑和重抽都不丢；能通过本地 MCP 检索并取回证据；五条架构性质的检查全部通过。其余都是次要优化。
+用户能导入文档并看到三元组与来源；系统能组装 Case、发现模式、按门槛激活 Baseline；人工排除或拆分后重跑和重抽都不丢；能通过本地 MCP 检索并取回证据；五条架构性质的检查全部通过。当前能力及未完成项以 `README.md` 为准，这些目标尚未全部通过验收。

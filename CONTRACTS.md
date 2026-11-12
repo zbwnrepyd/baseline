@@ -1,5 +1,7 @@
 # Baseline — 数据契约与接口（Contract Freeze v1）
 
+> 本文同时包含工程约束和目标契约；当前可运行能力与限制见 `README.md`，现有 DTO/Protocol 见 `src/baseline/domain/`；目标与实现不一致时应明确记录并修复契约缺口。
+>
 > 这是并行开发的共享协议。主 Agent 在第一波开发时创建 Pydantic 类型与存储迁移，其他 Agent 严格使用这些契约；发现不适配时提一个最小更改请求，由集成 Agent 统一处理。本文件不是要求机械创建每个示例中的所有可选字段。
 
 ## 0. 数据纪律
@@ -16,7 +18,7 @@
 
 业务概念：`Document`、`Entity`、`Claim`、`Case`、`Pattern`；工程概念：`Feedback`、`Job`、`Vector`。
 
-初始关系表（实际细节以迁移为准）：
+目标关系和概念字段如下；实际数据库以 `src/baseline/store/sqlite.py` 为准，部分字段保存在 DTO JSON 中，`jobs`、`embeddings` 尚无完整业务流程：
 
 | Table | 主键/外键与关键列 | 必须守住的约束 |
 |---|---|---|
@@ -35,7 +37,7 @@
 
 `source_profiles`（机构/媒体持久评级）、`metric_observations`（多指标快照与时间序列）、`baseline_run_stats` 等可以在首轮闭环之后新增；V1 可以先用 `qualifiers_json` 保存单条 Metric Claim 的数值、单位、期间与口径，不需要为未来统计建立大量空表。
 
-索引：documents(content_hash/source_url)、claims(document_id/subject_entity_id/canonical_group_id)、cases(primary_entity_id)、pattern_cases(case_id)、feedback(target_type,target_id)、embeddings(object_type,object_id,model_id)。关键词检索先用普通 SQL `LIKE` + FTS5 可选，中文 FTS 精度不足时语义召回兜底，不为分词引入大型服务。
+目标索引：documents(content_hash/source_url)、claims(document_id/subject_entity_id/canonical_group_id)、cases(primary_entity_id)、pattern_cases(case_id)、feedback(target_type,target_id)、embeddings(object_type,object_id,model_id)。当前检索在 Python 中对 DTO JSON 做大小写不敏感的子串匹配；FTS5 和语义召回是后续目标。
 
 ## 2. Pydantic 公开契约
 
@@ -126,9 +128,9 @@
   "status": "candidate",
   "evidence_level": "pattern_only",
   "case_links": [
-    {"case_id": "case_001", "stance": "support"},
-    {"case_id": "case_002", "stance": "support"},
-    {"case_id": "case_003", "stance": "unknown"}
+    {"case_id": "case_001", "membership": "member", "outcome": "unknown"},
+    {"case_id": "case_002", "membership": "member", "outcome": "supports_effect"},
+    {"case_id": "case_003", "membership": "member", "outcome": "against_effect"}
   ],
   "stats": {
     "distinct_primary_entities": 3,
@@ -140,7 +142,7 @@
 }
 ```
 
-注意 `case_links.stance=support` 指该 Case **支持模式存在**；若要表示结果是否支持“有效”，需要独立结果字段或结构，不能把两种证据混用。第一版可以在 Case 的 `outcome_summary` 与结果证据中陈述，不强求量化因果。
+`membership` 表示案例是否属于模式，`outcome` 单独表示结果与效果主张的关系；两者不能混用，也不代表因果已经证实。
 
 ### 2.4 `FeedbackDTO`
 
@@ -202,25 +204,19 @@ class QueryService(Protocol):
 
 ## 4. CLI 命令契约
 
-推荐统一为 `uv run baseline ...`（在 pyproject 中注册 console script）：
+当前可运行命令：
 
 ```bash
 uv run baseline init
-uv run baseline import --text-file tests/fixtures/sample_01.md
-uv run baseline import --url https://example.org/article
 uv run baseline process --pending --mode live
 uv run baseline process --pending --mode fixture
-uv run baseline discover
-uv run baseline review-queue
-uv run baseline inspect --pattern-id pat_001
+uv run baseline discover --mode fixture
+uv run baseline discover --mode live
 uv run baseline serve-api
-npm --prefix web run dev
-uv run baseline serve-mcp --transport stdio
-uv run pytest -q
-uv run ruff check .
+uv run baseline serve-mcp
 ```
 
-V1 保证至少 `init/import/process/discover/serve-api/serve-mcp` 可执行；命令级别错误使用非零退出码，不输出假的成功消息。
+`fixture` 只识别内置演示资料；真实导入通过 Web 或 HTTP API。`import`、`review-queue`、`inspect` 命令以及 `serve-mcp --transport` 选项尚未实现。命令级错误应返回非零退出码，不输出假的成功消息。
 
 ## 5. MCP 工具契约（V1 只读）
 
@@ -242,8 +238,8 @@ MCP Server 不复制业务逻辑，调用 QueryService。使用官方 Python SDK
 - `exclude_case(pattern,case)`：将该 Case 从当前模式中移除，不妨碍它属于别的模式。
 - `mark_counterexample`：案例确实采用方法，但其结果与「方法有效」主张不一致；仍可能支持模式存在。
 - `rename/retag`：人工设值被标记为 override，新的 LLM 批处理不得无声覆盖。
-- 冲突操作（某两 Case 同时 must-link 和 cannot-link）进入审核队列；遵循**最新明确人工操作优先**，记录撤销旧规则原因，不需要庞大规则引擎。
-- Pattern 被拆分/合并时保持 `superseded_by` 引用与旧版本；不会让 MCP 中历史 ID 指向错误内容。
+- 目标：冲突进入审核队列，最新明确人工操作优先并记录撤销旧规则的原因。当前同一对 Case 的约束按反馈顺序更新；传递闭包中仍存在冲突时会报错，尚无审核队列及撤销原因记录。
+- 目标：Pattern 拆分/合并保留旧版本和沿革，避免历史 ID 指向错误内容。当前一对一替代时记录 `superseded_by`，拆分等无法唯一指向的情况标记 `disputed`。
 
 ## 7. 接口变更规则
 
@@ -264,9 +260,9 @@ Contract Freeze 后：
 - 写抽取结果前先一对一匹配既有 Claim ID：同文档、可靠引句、主体及谓词/对象/时间口径一致才可沿用；歧义送审核。随后在一个事务中写 Claim 与草稿，并把索引转为稳定 Claim ID。不可删除历史引用的证据。
 - Case 自动合并以规范化主体、相容时间窗口、`pattern_text` 相似性为候选；草稿幂等键包含来源和草稿身份。Pattern 继承旧 ID 时做一对一匹配，拆分/合并保留沿革并防止反馈错绑。
 - `pattern_cases` 的 `membership=member/excluded` 与 `outcome=supports_effect/against_effect/unknown` 分开；有效行为反例仍计入模式存在。一个 Case 同时最多属于一个活动模式。`mark_counterexample` 不改变成员身份。
-- `must_link` 和 `cannot_link` 对最终结果生效；按 must-link 连通分量处理 cannot-link。真正冲突进入审核，保留明确的人工操作。Claim/实体、Case、Pattern 各阶段消费前应用对应反馈，统计和晋级在最终反馈后执行。
+- `must_link` 和 `cannot_link` 对最终结果生效；按 must-link 连通分量处理 cannot-link。真正冲突会报错并要求审核；当前没有单独审核队列。Claim/实体、Case、Pattern 各阶段消费前应用对应反馈，统计和晋级在最终反馈后执行。
 - `QueryService` 支持 `get_baseline` 及 Pattern 状态、Case 主体筛选；四个 MCP 工具仍为只读。HTTP API 以 Pydantic DTO 导出 OpenAPI，前端不直接访问存储。错误通过非成功状态码返回可读信息。
-- HTTP 路由：`GET /api/health`；`GET/POST /api/documents`；`GET /api/documents/{id}`；`POST /api/process`；`GET /api/claims`；`GET /api/cases`、`GET /api/cases/{id}`；`POST /api/discover`；`GET /api/patterns`、`GET /api/patterns/{id}`；`POST /api/feedback`；`GET /api/evidence/{claim_id}`；`GET /api/search`。上传、URL、CSV 使用明确的请求类型并保留原文。
+- HTTP 路由：`GET /api/health`；`GET/POST /api/documents`；`GET /api/documents/{id}`；`POST /api/process`；`GET /api/claims`；`GET /api/cases`、`GET /api/cases/{id}`；`POST /api/discover`；`GET /api/patterns`、`GET /api/patterns/{id}`；`POST /api/feedback`；`GET /api/evidence/{claim_id}`；`GET /api/search`。正文和 URL 可通过 HTTP 导入；文件上传及 CSV HTTP 接口尚未实现。
 - 反馈 P0 包括原 §2.4 的操作、`set_origin_group`、`include_case`。`rename`、`retag`、`mark_case_counterexample`、`mark_case_irrelevant`、`mark_case_support` 分别映射到 `rename_pattern`、`retag_pattern`、`mark_counterexample`、`exclude_case`、`include_case`。
 
 

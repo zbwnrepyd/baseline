@@ -1,6 +1,6 @@
 # Baseline — 产品需求与技术架构规范（MVP v1.0）
 
-> 状态：可开发。日期：2026-11-12。目标读者：Codex 主 Agent、并行子 Agent、项目维护者。  
+> 状态：产品目标与验收规格，部分目标尚未实现；当前能力和限制以 `README.md`、`ARCHITECTURE.md` 为准。日期：2026-11-12。目标读者：Codex 主 Agent、并行子 Agent、项目维护者。
 > 本文件定义**为什么做、做什么、何时算完成**；精确字段和接口见 `CONTRACTS.md`；协作规则见 `AGENTS.md`；任务分工见 `PARALLEL_PLAN.md`。
 
 ## 0. 一页决策
@@ -121,8 +121,8 @@ V1 只用一个 SQLite 数据库 `data/baseline.sqlite3`；逻辑上把 `documen
 **绝不预设具体增长模式、定价类别、行业标签。** 算法从 Case 的行为描述中发现可比较的机制。
 
 1. 将 Case 转换为独立于公司名的 `pattern_text`：目标 + 动作 + 对象 + 可能机制 + 条件（**不含**公司名、具体收入、媒体名等强干扰字段）。
-2. 通过多语 Embedding 编码案例。MVP 默认可使用一个轻量中英多语模型；模型必须可配置，可批量计算和缓存。不得把 embedding 距离叫「置信度」。
-3. 使用 sklearn `AgglomerativeClustering(metric="cosine", linkage="average", n_clusters=None, distance_threshold=...)` 寻找候选相似组；阈值是**调参值**，通过 SelectBench 校准。单例或零散案例保持未归类。
+2. 目标：通过多语 Embedding 编码案例。当前为默认模型、未实现向量缓存。MVP 默认可使用一个轻量中英多语模型；模型必须可配置，可批量计算和缓存。不得把 embedding 距离叫「置信度」。
+3. 目标：使用 sklearn `AgglomerativeClustering(metric="cosine", linkage="average", n_clusters=None, distance_threshold=...)` 寻找候选相似组；阈值是**调参值**，通过 SelectBench 校准。单例或零散案例保持未归类。当前使用 Python 实现的平均链接聚类，校准与单例处理仍待验证。
 4. 对候选组调用 LLM 判断是否共享**同一商业机制**；剔除只是同一行业或共享关键词的假阳性；生成候选名称、机制解释、条件、自动标签、反例和缺失信息。
 5. Apply feedback：人工 `must_link`、`cannot_link`、`exclude_case` 等约束对最终归属有优先权；简单后处理优先，不必实现论文级约束聚类算法。
 6. 模式 ID 稳定：重跑时按案例重叠/语义相似与原模式匹配；不要因为算法重新编号而丢失人工反馈和版本。
@@ -174,7 +174,7 @@ UI 优先信息密度、可跳转、可编辑；不做仪表盘造型、动画�
 
 - 业务能力通过稳定的 Python 服务函数暴露；FastAPI HTTP 接口、CLI 和 MCP 共用同一 service。独立 Web 前端只调用 HTTP API。
 - V1 本地 MCP 以 `stdio` 运行；至少提供 `search_baselines`、`get_baseline`、`search_cases`、`get_evidence`，全部只读。
-- ChatGPT 等不能直接访问本机 stdio 的客户端，需后续部署**远程 HTTPS + Streamable HTTP + 相应授权**；这不应阻塞本地 MVP。MCP 官方 Python SDK 已提供 stdio 和 Streamable HTTP。当前 SDK v2 是稳定线；按实际安装版本锁定接口，避免混用 v1 示例。
+- ChatGPT 等不能直接访问本机 stdio 的客户端，需后续部署**远程 HTTPS + Streamable HTTP + 相应授权**；这不应阻塞本地 MVP。MCP 官方 Python SDK 已提供 stdio 和 Streamable HTTP。按锁文件中的实际 SDK 版本核对接口，避免混用不同版本示例。
 - 外部调用返回结构化 JSON + 来源 ID / URL / 原文引用，不直接返回没有根据的「行业普遍如此」判断。
 - V1 提供 FastAPI HTTP 服务和 OpenAPI Schema，供独立 Web 客户端及外部工具调用；HTTP、CLI、MCP 均为同一服务层的薄适配器。
 
