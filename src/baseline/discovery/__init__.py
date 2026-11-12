@@ -122,6 +122,8 @@ def _clusters(cases, vectors, feedback, old_patterns, threshold):
 def _evidence(repo, case):
     origins = set()
     reliable = False
+    observed_outcome = False
+    comparative = False
     for claim_id in set(
         case.action_claim_ids
         + case.context_claim_ids
@@ -150,7 +152,15 @@ def _evidence(repo, case):
             and claim.modality in {"reported", "observed"}
         ):
             reliable = True
-    return reliable, origins
+        if (
+            claim_id in case.outcome_claim_ids + case.counter_claim_ids
+            and valid
+            and case.review_state == "auto"
+            and claim.modality in {"reported", "observed"}
+        ):
+            observed_outcome = True
+            comparative |= claim.causal_relation == "supported_by_comparison"
+    return reliable, origins, observed_outcome, comparative
 
 
 def discover(
@@ -167,13 +177,15 @@ def discover(
         return []
     if not -1 <= similarity_threshold <= 1 or min_entities < 1 or min_origins < 1:
         raise ValueError("invalid discovery thresholds")
-    if any(not case.pattern_text.strip() for case in cases):
-        raise ValueError("every case requires pattern_text for discovery")
-    vectors = embedder.encode([case.pattern_text for case in cases])
-    if len(vectors) != len(cases):
-        raise ValueError("embedder returned the wrong number of vectors")
     feedback = sorted(repo.list_feedback(), key=lambda x: (x.created_at, x.id))
     old = {p.id: p for p in repo.list_patterns() if p.status not in {"superseded", "archived"}}
+    constrained_groups, _ = _constraints(cases, feedback, old)
+    missing = {case.id for case in cases if not case.pattern_text.strip()}
+    deferred = set().union(*(group for group in constrained_groups if group & missing))
+    cases = [case for case in cases if case.id not in deferred]
+    vectors = embedder.encode([case.pattern_text for case in cases]) if cases else []
+    if len(vectors) != len(cases):
+        raise ValueError("embedder returned the wrong number of vectors")
     groups = _clusters(cases, vectors, feedback, old, similarity_threshold)
     by_id = {case.id: case for case in cases}
     # An old identity is inherited only where overlap is unambiguous in both directions.
@@ -229,21 +241,25 @@ def discover(
                 tags = payload["tags"]
         members = [by_id[x.case_id] for x in links.values() if x.membership == "member"]
         evidence = [_evidence(repo, case) for case in members]
-        origins = set().union(*(origin for _, origin in evidence)) if evidence else set()
+        origins = set().union(*(origin for _, origin, _, _ in evidence)) if evidence else set()
+        observed_count = sum(observed for _, _, observed, _ in evidence)
+        evidence_level = (
+            "comparative_evidence"
+            if any(comparative for _, _, _, comparative in evidence)
+            else "observational_outcomes"
+            if observed_count
+            else "pattern_only"
+        )
         stats = PatternStats(
             distinct_primary_entities=len({c.primary_entity_id for c in members}),
             distinct_origin_groups=len(origins),
-            cases_with_observed_outcomes=sum(
-                bool(c.outcome_claim_ids or c.counter_claim_ids) for c in members
-            ),
-            cases_without_outcomes=sum(
-                not (c.outcome_claim_ids or c.counter_claim_ids) for c in members
-            ),
+            cases_with_observed_outcomes=observed_count,
+            cases_without_outcomes=len(members) - observed_count,
         )
         active = (
             review.accepted
             and bool(members)
-            and all(ok for ok, _ in evidence)
+            and all(ok for ok, _, _, _ in evidence)
             and stats.distinct_primary_entities >= min_entities
             and len(origins) >= min_origins
         )
@@ -255,6 +271,7 @@ def discover(
             conditions=review.conditions,
             generated_tags=tags,
             status="active" if active else "candidate",
+            evidence_level=evidence_level,
             case_links=list(links.values()),
             stats=stats,
             version=prior.version if prior else 1,
@@ -269,8 +286,11 @@ def discover(
         if pid in result:
             continue
         targets = [result[i] for (old_id, i), n in overlaps.items() if old_id == pid and n]
-        pattern.status = "superseded" if len(targets) == 1 else "disputed"
-        pattern.superseded_by = targets[0] if len(targets) == 1 else None
-        pattern.version += 1
-        repo.save_pattern(pattern)
+        status = "superseded" if len(targets) == 1 else "disputed"
+        superseded_by = targets[0] if len(targets) == 1 else None
+        if (pattern.status, pattern.superseded_by) != (status, superseded_by):
+            pattern.status = status
+            pattern.superseded_by = superseded_by
+            pattern.version += 1
+            repo.save_pattern(pattern)
     return result

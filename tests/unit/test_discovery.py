@@ -275,3 +275,83 @@ def test_case_needing_review_does_not_promote(repo):
     repo.save_case(case)
     pid = discover(repo, Embedder(), Reviewer())[0]
     assert repo.get_pattern(pid).status == "candidate"
+
+
+def test_empty_pattern_text_defers_linked_component_but_not_other_cases(repo):
+    from baseline.discovery import discover
+    from baseline.review import apply_feedback
+
+    case = repo.get_case("c0")
+    case.pattern_text = "  "
+    repo.save_case(case)
+    apply_feedback(
+        repo,
+        FeedbackDTO(
+            target_type="case", target_id="c0", operation="must_link", payload={"case_id": "c1"}
+        ),
+    )
+    ids = discover(repo, Embedder(), Reviewer())
+    members = {link.case_id for pid in ids for link in repo.get_pattern(pid).case_links}
+    assert members == {"c2", "c3"}
+    case.pattern_text = "共同方法"
+    repo.save_case(case)
+    ids = discover(repo, Embedder(), Reviewer())
+    groups = [{link.case_id for link in repo.get_pattern(pid).case_links} for pid in ids]
+    assert any({"c0", "c1"} <= group for group in groups)
+
+
+def test_all_missing_pattern_text_retires_previously_active_patterns(repo):
+    from baseline.discovery import discover
+
+    pid = discover(repo, Embedder(), Reviewer())[0]
+    for case in repo.list_cases():
+        case.pattern_text = ""
+        repo.save_case(case)
+    assert discover(repo, Embedder(), Reviewer()) == []
+    assert repo.get_pattern(pid).status == "disputed"
+
+
+@pytest.mark.parametrize(
+    ("modality", "relation", "valid_quote", "expected"),
+    [
+        ("reported", "none", True, "observational_outcomes"),
+        ("observed", "supported_by_comparison", True, "comparative_evidence"),
+        ("reported", "asserted", True, "observational_outcomes"),
+        ("forecast", "supported_by_comparison", True, "pattern_only"),
+        ("hypothesis", "none", True, "pattern_only"),
+        ("observed", "supported_by_comparison", False, "pattern_only"),
+    ],
+)
+def test_evidence_level_requires_reliable_observed_outcome(
+    repo, modality, relation, valid_quote, expected
+):
+    from baseline.discovery import discover
+
+    text = "此次行动后结果上升"
+    doc = DocumentDTO(
+        id="outcome-doc",
+        title=text,
+        raw_text=text,
+        normalized_text=text,
+        content_hash="outcome-hash",
+        origin_group_id="outcome-origin",
+    )
+    repo.save_document(doc)
+    claim = ClaimDTO(
+        id="outcome-claim",
+        document_id=doc.id,
+        subject=EntityRef(text="主体0"),
+        predicate="结果",
+        object=EntityRef(text="上升"),
+        modality=modality,
+        causal_relation=relation,
+        evidence=Evidence(quote=text if valid_quote else "不匹配", start=0, end=len(text)),
+    )
+    repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim]))
+    case = repo.get_case("c0")
+    case.outcome_claim_ids = [claim.id]
+    repo.save_case(case)
+    pid = discover(repo, Embedder(), Reviewer())[0]
+    pattern = repo.get_pattern(pid)
+    assert pattern.evidence_level == expected
+    assert pattern.stats.cases_with_observed_outcomes == (0 if expected == "pattern_only" else 1)
