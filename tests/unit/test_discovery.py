@@ -42,20 +42,19 @@ def repo(tmp_path):
         )
         repo.save_document(doc)
         claim = ClaimDTO(
-            id=f"cl{i}",
             document_id=doc.id,
             subject=EntityRef(text=f"主体{i}"),
             predicate="采用",
             object=EntityRef(text="共同方法"),
             evidence=Evidence(quote=text, start=0, end=len(text)),
         )
-        repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim]))
+        claim_id = repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim]))[0]
         repo.save_case(
             CaseDTO(
                 id=f"c{i}",
                 primary_entity_id=f"e{i}",
                 action="采用共同方法",
-                action_claim_ids=[claim.id],
+                action_claim_ids=[claim_id],
                 pattern_text="共同方法",
                 source_origin_ids=[doc.origin_group_id],
             )
@@ -338,7 +337,6 @@ def test_evidence_level_requires_reliable_observed_outcome(
     )
     repo.save_document(doc)
     claim = ClaimDTO(
-        id="outcome-claim",
         document_id=doc.id,
         subject=EntityRef(text="主体0"),
         predicate="结果",
@@ -347,9 +345,9 @@ def test_evidence_level_requires_reliable_observed_outcome(
         causal_relation=relation,
         evidence=Evidence(quote=text if valid_quote else "不匹配", start=0, end=len(text)),
     )
-    repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim]))
+    claim_id = repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim]))[0]
     case = repo.get_case("c0")
-    case.outcome_claim_ids = [claim.id]
+    case.outcome_claim_ids = [claim_id]
     repo.save_case(case)
     pid = discover(repo, Embedder(), Reviewer())[0]
     pattern = repo.get_pattern(pid)
