@@ -20,6 +20,8 @@ def extract_document(repo: Repository, document_id: str, extractor: Extractor) -
         document.error = str(exc)
         repo.update_document(document)
         raise
+    if result.origin_hint is not None:
+        document.origin_hint = result.origin_hint
     if result.errors:
         document.status = "failed"
         document.error = "; ".join(
@@ -39,8 +41,10 @@ class FixtureExtractor:
         self.fixtures = fixtures
 
     def extract(self, document_id: str, text: str) -> ExtractionResult:
-        from baseline.extract.provider import parse_result
+        from baseline.extract.provider import assign_draft_ids, parse_result
 
         if text not in self.fixtures:
             raise ValueError("no fixture output configured for this document")
-        return parse_result(self.fixtures[text], document_id, text, "fixture", "fixture-v1")
+        return assign_draft_ids(
+            parse_result(self.fixtures[text], document_id, text, "fixture", "fixture-v1")
+        )

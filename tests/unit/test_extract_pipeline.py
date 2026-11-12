@@ -83,3 +83,22 @@ def test_partial_failure_saves_success_and_leaves_document_retryable(tmp_path):
     assert len(repo.list_claims(doc.id)) == 1
     assert repo.get_document(doc.id).status == "failed"
     assert "segment 2" in repo.get_document(doc.id).error
+
+
+def test_reextract_preserves_draft_identity(tmp_path):
+    repo = SQLiteRepository(tmp_path / "db.sqlite")
+    doc = import_text(repo, "报道", "甲推出工具。")
+    fixture = FixtureExtractor({"甲推出工具。": payload("甲推出工具")})
+    extract_document(repo, doc.id, fixture)
+    first_id = repo.list_case_drafts(doc.id)[0].draft.id
+    extract_document(repo, doc.id, fixture)
+    assert repo.list_case_drafts(doc.id)[0].draft.id == first_id
+
+
+def test_extraction_persists_origin_hint(tmp_path):
+    repo = SQLiteRepository(tmp_path / "db.sqlite")
+    doc = import_text(repo, "报道", "甲推出工具。")
+    result = payload("甲推出工具")
+    result["origin_hint"] = "创始人访谈"
+    extract_document(repo, doc.id, FixtureExtractor({"甲推出工具。": result}))
+    assert repo.get_document(doc.id).origin_hint == "创始人访谈"

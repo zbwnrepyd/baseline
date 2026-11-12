@@ -1,5 +1,6 @@
 import copy
 import json
+from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 from pydantic import ValidationError
@@ -30,6 +31,30 @@ def parse_result(payload, document_id, text, extractor_id, prompt_version):
             evidence["start"] = start if unique else None
             evidence["end"] = start + len(quote) if unique else None
     return ExtractionResult.model_validate(payload)
+
+
+def assign_draft_ids(result: ExtractionResult) -> ExtractionResult:
+    occurrences: dict[str, int] = {}
+    for draft in result.case_drafts:
+        identity = {
+            "document_id": result.document_id,
+            "subject": draft.subject_text,
+            "action": draft.action,
+            "time_start": draft.time_start,
+            "time_end": draft.time_end,
+            "evidence": [
+                {
+                    "role": ref.role,
+                    "quote": result.claims[ref.claim_index].evidence.quote,
+                    "start": result.claims[ref.claim_index].evidence.start,
+                }
+                for ref in draft.claim_refs
+            ],
+        }
+        key = json.dumps(identity, ensure_ascii=False, sort_keys=True)
+        occurrences[key] = occurrences.get(key, 0) + 1
+        draft.id = str(uuid5(NAMESPACE_URL, f"{key}:{occurrences[key]}"))
+    return result
 
 
 def chunks(text: str, size: int):
@@ -132,12 +157,14 @@ class CompatibleExtractor:
                     ref.claim_index += len(claims)
             claims.extend(result.claims)
             drafts.extend(result.case_drafts)
-        return ExtractionResult(
-            document_id=document_id,
-            extractor_id=self.model,
-            prompt_version=self.prompt_version,
-            origin_hint=origin,
-            claims=claims,
-            case_drafts=drafts,
-            errors=errors,
+        return assign_draft_ids(
+            ExtractionResult(
+                document_id=document_id,
+                extractor_id=self.model,
+                prompt_version=self.prompt_version,
+                origin_hint=origin,
+                claims=claims,
+                case_drafts=drafts,
+                errors=errors,
+            )
         )
