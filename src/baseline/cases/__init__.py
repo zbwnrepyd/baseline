@@ -41,17 +41,30 @@ def _similar(left: str, right: str) -> bool:
     return bool(left and right and SequenceMatcher(None, left, right).ratio() >= 0.9)
 
 
+def _refresh_origins(repo: Repository, case: CaseDTO) -> None:
+    origins = set()
+    for role in ("action", "context", "outcome", "counter"):
+        for claim_id in getattr(case, f"{role}_claim_ids"):
+            claim = repo.get_claim(claim_id)
+            document = repo.get_document(claim.document_id) if claim else None
+            if document and document.origin_group_id:
+                origins.add(document.origin_group_id)
+    case.source_origin_ids = sorted(origins)
+
+
 def build_for_document(repo: Repository, document_id: str) -> list[str]:
     document = repo.get_document(document_id)
     if document is None:
         raise LookupError(f"document not found: {document_id}")
     cases = repo.list_cases()
+    entities = {entity.id: entity for entity in repo.list_entities()}
     aliases = repo.list_entity_aliases()
     feedback = repo.list_feedback()
     protected = {f.target_id for f in feedback if f.target_type == "case"
                  and f.operation in ("merge_cases", "split_case")}
     result = []
-    for stored in repo.list_case_drafts(document_id):
+    drafts = repo.list_case_drafts(document_id)
+    for stored in drafts:
         draft = stored.draft
         refs = [(ref, repo.get_claim(ref.claim_id)) for ref in stored.claim_refs]
         actions = [claim for ref, claim in refs if ref.role == "action" and claim is not None
@@ -69,6 +82,26 @@ def build_for_document(repo: Repository, document_id: str) -> list[str]:
             continue
         entity_id = next(iter(entity_ids))
         old = repo.get_case(stored.case_id) if stored.case_id else None
+        if old is not None and old.primary_entity_id != entity_id:
+            other_action_ids = [claim_id for claim_id in old.action_claim_ids
+                                if claim_id not in {claim.id for claim in actions}]
+            other_entities = {claim.subject.entity_id for claim_id in other_action_ids
+                              if (claim := repo.get_claim(claim_id)) is not None}
+            if other_entities - {entity_id}:
+                shared_refs = {(ref.claim_id, ref.role) for other in drafts
+                               if other.draft.id != draft.id and other.case_id == old.id
+                               for ref in other.claim_refs}
+                for ref, _ in refs:
+                    if (ref.claim_id, ref.role) not in shared_refs:
+                        field = f"{ref.role}_claim_ids"
+                        setattr(old, field, [claim_id for claim_id in getattr(old, field)
+                                             if claim_id != ref.claim_id])
+                _refresh_origins(repo, old)
+                repo.save_case(old)
+                old = None
+            else:
+                old.primary_entity_id = entity_id
+                old.subject_name = entities[entity_id].name if entity_id in entities else draft.subject_text
         if old is None:
             old = next((case for case in cases if case.primary_entity_id == entity_id
                         and case.id not in protected
@@ -77,7 +110,8 @@ def build_for_document(repo: Repository, document_id: str) -> list[str]:
                         and (_compatible_time(case, draft.time_start, draft.time_end)
                              or (not case.time_start and not draft.time_start
                                  and any(claim.id in case.action_claim_ids for claim in actions)))), None)
-        case = old or CaseDTO(primary_entity_id=entity_id, subject_name=draft.subject_text,
+        case = old or CaseDTO(primary_entity_id=entity_id,
+                              subject_name=entities[entity_id].name if entity_id in entities else draft.subject_text,
                               time_start=draft.time_start, time_end=draft.time_end,
                               problem=draft.problem, action=draft.action, target=draft.target,
                               mechanism_text=draft.mechanism_text, context=draft.context,
@@ -89,14 +123,7 @@ def build_for_document(repo: Repository, document_id: str) -> list[str]:
             values = getattr(case, field)
             if ref.claim_id not in values:
                 values.append(ref.claim_id)
-        origins = set()
-        for role in ("action", "context", "outcome", "counter"):
-            for claim_id in getattr(case, f"{role}_claim_ids"):
-                linked_claim = repo.get_claim(claim_id)
-                linked_doc = repo.get_document(linked_claim.document_id) if linked_claim else None
-                if linked_doc and linked_doc.origin_group_id:
-                    origins.add(linked_doc.origin_group_id)
-        case.source_origin_ids = sorted(origins)
+        _refresh_origins(repo, case)
         repo.save_case(case)
         repo.bind_case_draft(draft.id, case.id)
         if old is None:

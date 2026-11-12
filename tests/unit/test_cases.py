@@ -103,3 +103,77 @@ def test_missing_time_does_not_merge_different_documents(tmp_path):
     for doc in docs:
         resolve_document(repo, doc.id)
     assert build_for_document(repo, docs[0].id) != build_for_document(repo, docs[1].id)
+
+
+def test_link_entity_updates_bound_case_subject_and_preserves_claim_links(tmp_path):
+    from baseline.cases import build_for_document
+    from baseline.domain.models import EntityDTO, FeedbackDTO
+    from baseline.resolve import resolve_document
+
+    repo = SQLiteRepository(tmp_path / "db")
+    doc, _, _ = prepare(repo, "one", "2026-01", origin="source")
+    resolve_document(repo, doc.id)
+    case_id = build_for_document(repo, doc.id)[0]
+    claim_id = repo.list_claims(doc.id)[0].id
+    target = EntityDTO(name="正确公司", canonical_key="正确公司", kind="company")
+    repo.save_entity(target)
+    repo.save_feedback(FeedbackDTO(target_type="claim", target_id=claim_id,
+                                   operation="link_entity", payload={"entity_id": target.id}))
+    resolve_document(repo, doc.id)
+    assert build_for_document(repo, doc.id) == [case_id]
+    case = repo.get_case(case_id)
+    assert case.primary_entity_id == target.id
+    assert case.subject_name == target.name
+    assert case.action_claim_ids == [claim_id]
+    assert case.source_origin_ids == ["source"]
+
+
+def test_link_entity_separates_one_document_from_multi_subject_case(tmp_path):
+    from baseline.cases import build_for_document
+    from baseline.domain.models import EntityDTO, FeedbackDTO
+    from baseline.resolve import resolve_document
+
+    repo = SQLiteRepository(tmp_path / "db")
+    docs = [prepare(repo, name, "2026-01", origin=name)[0] for name in ("one", "two")]
+    for doc in docs:
+        resolve_document(repo, doc.id)
+    old_id = build_for_document(repo, docs[0].id)[0]
+    assert build_for_document(repo, docs[1].id) == [old_id]
+    claim_ids = [repo.list_claims(doc.id)[0].id for doc in docs]
+    target = EntityDTO(name="正确公司", canonical_key="正确公司", kind="company")
+    repo.save_entity(target)
+    repo.save_feedback(FeedbackDTO(target_type="claim", target_id=claim_ids[1],
+                                   operation="link_entity", payload={"entity_id": target.id}))
+    resolve_document(repo, docs[1].id)
+    new_id = build_for_document(repo, docs[1].id)[0]
+    assert new_id != old_id
+    assert repo.get_case(old_id).action_claim_ids == [claim_ids[0]]
+    assert repo.get_case(old_id).source_origin_ids == ["one"]
+    assert repo.get_case(new_id).primary_entity_id == target.id
+    assert repo.get_case(new_id).action_claim_ids == [claim_ids[1]]
+    assert repo.get_case(new_id).source_origin_ids == ["two"]
+    assert build_for_document(repo, docs[1].id) == [new_id]
+
+
+def test_entity_correction_survives_reextraction(tmp_path):
+    from baseline.cases import build_for_document
+    from baseline.domain.models import EntityDTO, FeedbackDTO
+    from baseline.resolve import resolve_document
+
+    repo = SQLiteRepository(tmp_path / "db")
+    doc, draft, claim = prepare(repo, "one", "2026-01")
+    resolve_document(repo, doc.id)
+    case_id = build_for_document(repo, doc.id)[0]
+    claim_id = repo.list_claims(doc.id)[0].id
+    target = EntityDTO(name="正确公司", canonical_key="正确公司", kind="company")
+    repo.save_entity(target)
+    repo.save_feedback(FeedbackDTO(target_type="claim", target_id=claim_id,
+                                   operation="link_entity", payload={"entity_id": target.id}))
+    resolve_document(repo, doc.id)
+    build_for_document(repo, doc.id)
+    repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim],
+                                          case_drafts=[draft.model_copy(update={"id": "new"})]))
+    resolve_document(repo, doc.id)
+    assert build_for_document(repo, doc.id) == [case_id]
+    assert repo.get_case(case_id).primary_entity_id == target.id
+    assert repo.get_case(case_id).action_claim_ids == [claim_id]
