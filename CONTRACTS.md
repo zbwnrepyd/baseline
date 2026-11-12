@@ -1,0 +1,252 @@
+# Baseline — 数据契约与接口（Contract Freeze v1）
+
+> 这是并行开发的共享协议。主 Agent 在第一波开发时创建 Pydantic 类型与存储迁移，其他 Agent 严格使用这些契约；发现不适配时提一个最小更改请求，由集成 Agent 统一处理。本文件不是要求机械创建每个示例中的所有可选字段。
+
+## 0. 数据纪律
+
+1. 所有内部 ID 使用稳定 UUID/ULID 字符串；不把聚类算法的数字标签当业务 ID。
+2. 任何输出 Baseline → Case → Claim → Document 必须可回溯；每个 Claim 只有一个原始 document/原文出处，可被多个 Case 复用。
+3. 所有时间采用 ISO 8601；不知道具体日期用 null，不用当前日期代替。指标保留 `period`、`unit`、`definition`。
+4. `source_reliability` 是 1—5 的编辑评级，不是概率。`similarity` 是向量相似性，不是正确率。`promotion` 是满足条件的规则结果，不是客观证实。
+5. `modality=reported` 不意味着内容被独立确认。`causal_relation` 记录的是证据性质，不默认为因果成立。
+6. LLM 输出校验失败允许重试一次，然后标失败/待审；不得吞掉错误后生成空白“成功”。
+7. 如尚无真实模型，`--mode fixture` 明确模拟输出；`--mode live` 未配置模型应报清楚原因。
+
+## 1. 关键实体与最少表
+
+业务概念：`Document`、`Entity`、`Claim`、`Case`、`Pattern`；工程概念：`Feedback`、`Job`、`Vector`。
+
+初始关系表（实际细节以迁移为准）：
+
+| Table | 主键/外键与关键列 | 必须守住的约束 |
+|---|---|---|
+| `documents` | `id`, `source_url`, `title`, `raw_text`, `normalized_text`, `content_hash`, `published_at`, `ingested_at`, `source_kind`, `source_reliability`, `origin_group_id` | `content_hash` 查重；原文不丢失 |
+| `entities` | `id`, `kind` (person/company/product), `name`, `canonical_key`, `parent_company_id?` | 稳定 ID；别名归一 |
+| `entity_aliases` | `id`, `entity_id`, `alias`, `normalized_alias` | 允许同名歧义，避免全局 alias 唯一导致误并 |
+| `claims` | `id`, `document_id`, `subject_entity_id?`, `subject_text`, `predicate`, `object_entity_id?`, `object_text`, `event_time?`, `claim_kind`, `modality`, `qualifiers_json`, `evidence_quote`, `char_start?`, `char_end?`, `canonical_group_id?`, `review_state` | 每条 Claim 关联 Document；引用片段可检查 |
+| `cases` | `id`, `primary_entity_id`, `action`, `target`, `mechanism_text`, `context`, `time_start?`, `time_end?`, `case_fingerprint`, `review_state` | Case 不等于公司；同一公司可以多 Case |
+| `case_claims` | `(case_id, claim_id, role)` | `role=action/context/outcome/counter` |
+| `patterns` | `id`, `name`, `mechanism`, `summary`, `conditions_json`, `generated_tags_json`, `status`, `evidence_level`, `version`, `created_at`, `updated_at`, `review_lock?` | 稳定 ID；无证据不升级 active |
+| `pattern_cases` | `(pattern_id, case_id)`, `stance` | `support/counter/unknown/irrelevant`；不可重复计算 |
+| `pattern_versions` | `id`, `pattern_id`, `version`, `snapshot_json`, `change_reason`, `created_at` | 改变定义/条件时记录历史 |
+| `feedback` | `id`, `target_type`, `target_id`, `operation`, `payload_json`, `reason`, `created_at` | 所有人工操作可重放，不被批处理清除 |
+| `jobs` | `id`, `kind`, `status`, `input_ref`, `error`, `started_at`, `finished_at` | 失败可重试；进度可见 |
+| `embeddings` | `object_type`, `object_id`, `model_id`, `content_hash`, `vector_blob` | 缓存按模型版本/内容匹配；可重建 |
+
+`source_profiles`（机构/媒体持久评级）、`metric_observations`（多指标快照与时间序列）、`baseline_run_stats` 等可以在首轮闭环之后新增；V1 可以先用 `qualifiers_json` 保存单条 Metric Claim 的数值、单位、期间与口径，不需要为未来统计建立大量空表。
+
+索引：documents(content_hash/source_url)、claims(document_id/subject_entity_id/canonical_group_id)、cases(primary_entity_id)、pattern_cases(case_id)、feedback(target_type,target_id)、embeddings(object_type,object_id,model_id)。关键词检索先用普通 SQL `LIKE` + FTS5 可选，中文 FTS 精度不足时语义召回兜底，不为分词引入大型服务。
+
+## 2. Pydantic 公开契约
+
+下列示例字段名在 API、UI、MCP 间保持一致。推荐在 `src/baseline/domain/models.py` 定义 `DocumentDTO`, `EntityDTO`, `ClaimDTO`, `CaseDTO`, `PatternDTO`, `FeedbackDTO`；在 `domain/ports.py` 定义 Provider/Repository Protocol。对 optional 默认 `None`，禁止用空字符串冒充不存在。
+
+### 2.1 `ClaimDTO` / LLM 抽取结果
+
+```json
+{
+  "id": "cl_001",
+  "document_id": "doc_001",
+  "subject": {"entity_id": "ent_company_a", "text": "公司A", "kind": "company"},
+  "predicate": "采用",
+  "object": {"entity_id": null, "text": "程序化SEO", "kind": "text"},
+  "claim_kind": "event",
+  "modality": "reported",
+  "event_time": "2026-06",
+  "qualifiers": {"audience": "有长尾需求的用户", "conditions": null},
+  "causal_relation": "none",
+  "evidence": {"quote": "公司A在2026年6月开始采用程序化SEO", "start": 48, "end": 73},
+  "review_state": "auto"
+}
+```
+
+输出语义：`ExtractionResult = {document_id, extractor_id, prompt_version, claims: ClaimDTO[]}`；实际抽取阶段 `id` 和解析好的 `entity_id` 可以暂时为 null，由存储与实体消歧层赋值。`event_time` 可以用年月等精度标记，内部最好同时保存 `time_precision`，不得虚构某日。原文片段不匹配时设置 `review_state=needs_review`。
+
+指标 Claim 示例（一个指标单独一条）：
+
+```json
+{
+  "subject": {"entity_id": "ent_company_a", "text": "公司A", "kind": "company"},
+  "predicate": "报告月经常性收入",
+  "object": {"entity_id": null, "text": "8000美元", "kind": "text"},
+  "claim_kind": "metric",
+  "modality": "reported",
+  "event_time": "2026-09",
+  "qualifiers": {
+    "metric": "MRR",
+    "value": 8000,
+    "currency": "USD",
+    "unit": "USD/month",
+    "period_start": "2026-09-01",
+    "period_end": "2026-09-30",
+    "definition": "monthly recurring subscription revenue"
+  },
+  "causal_relation": "none",
+  "evidence": {"quote": "9月MRR达到8000美元", "start": null, "end": null}
+}
+```
+
+### 2.2 `CaseDTO`
+
+```json
+{
+  "id": "case_001",
+  "primary_entity_id": "ent_company_a",
+  "actor_person_ids": [],
+  "product_ids": ["ent_product_a"],
+  "time_start": "2026-01",
+  "time_end": "2026-09",
+  "problem": "需要以较低成本获取目标用户",
+  "action": "针对长尾需求批量生成有价值的工具页面",
+  "target": "有具体搜索意图的用户",
+  "mechanism_text": "覆盖具体搜索意图并将访问者引导至产品",
+  "context": "早期B2B软件",
+  "action_claim_ids": ["cl_001"],
+  "outcome_claim_ids": ["cl_002"],
+  "counter_claim_ids": [],
+  "source_origin_ids": ["origin_company_a_interview"],
+  "outcome_summary": "报道称自然流量增加；尚无付费转化记录",
+  "pattern_text": "早期软件；以可复用模板发布针对长尾需求的页面；靠自然搜索吸引用户",
+  "review_state": "auto"
+}
+```
+
+`mechanism_text` 与 `outcome_summary` 不应被拼成“动作必然导致结果”；`pattern_text` 排除主体名称、报道媒介、具体指标数值，仅保留机制特征。
+
+### 2.3 `PatternDTO`
+
+```json
+{
+  "id": "pat_001",
+  "name": "程序化工具页获客",
+  "summary": "以规模化但有实用价值的页面覆盖具体搜索意图",
+  "mechanism": "结构化内容覆盖长尾需求，使潜在客户从搜索进入产品",
+  "conditions": ["存在大量可独立满足的搜索需求", "有可维护的结构化素材"],
+  "generated_tags": ["长尾搜索", "自然获客", "工具页面"],
+  "status": "candidate",
+  "evidence_level": "pattern_only",
+  "case_links": [
+    {"case_id": "case_001", "stance": "support"},
+    {"case_id": "case_002", "stance": "support"},
+    {"case_id": "case_003", "stance": "unknown"}
+  ],
+  "stats": {
+    "distinct_primary_entities": 3,
+    "distinct_origin_groups": 2,
+    "cases_with_observed_outcomes": 1,
+    "cases_without_outcomes": 2
+  },
+  "version": 1
+}
+```
+
+注意 `case_links.stance=support` 指该 Case **支持模式存在**；若要表示结果是否支持“有效”，需要独立结果字段或结构，不能把两种证据混用。第一版可以在 Case 的 `outcome_summary` 与结果证据中陈述，不强求量化因果。
+
+### 2.4 `FeedbackDTO`
+
+```json
+{
+  "id": "fb_001",
+  "target_type": "pattern",
+  "target_id": "pat_001",
+  "operation": "exclude_case",
+  "payload": {"case_id": "case_003", "reason_code": "different_mechanism"},
+  "reason": "该案例只是内容营销，并非程序化工具页",
+  "created_at": "2026-11-12T15:00:00+08:00"
+}
+```
+
+最少支持操作：`correct_claim`、`link_entity`、`merge_cases`、`split_case`、`exclude_case`、`must_link`、`cannot_link`、`rename_pattern`、`retag_pattern`、`merge_patterns`、`split_pattern`、`mark_counterexample`。普通用户不直接编辑数据库主键。
+
+## 3. 服务端模块协定（给各 Agent 的公共接口）
+
+下列均是**目标函数签名**，实现时可以调整同步/异步，但主 Agent 必须在开发前统一定稿；模块间不直接查询对方私有表。
+
+```python
+from typing import Protocol, Sequence
+
+class Extractor(Protocol):
+    def extract(self, document_id: str, text: str) -> list[ClaimDTO]: ...
+
+class Embedder(Protocol):
+    def encode(self, texts: Sequence[str]) -> list[list[float]]: ...
+
+class DocumentService(Protocol):
+    def import_text(self, title: str, text: str, source_url: str | None = None) -> str: ...
+    def import_url(self, url: str) -> str: ...
+
+class ClaimService(Protocol):
+    def extract_document(self, document_id: str, *, mode: str = "live") -> list[str]: ...
+    def list_claims(self, *, document_id: str | None = None, entity_id: str | None = None) -> list[ClaimDTO]: ...
+
+class CaseService(Protocol):
+    def build_for_document(self, document_id: str) -> list[str]: ...
+    def get_case(self, case_id: str) -> CaseDTO: ...
+
+class DiscoveryService(Protocol):
+    def discover(self, *, scope_case_ids: list[str] | None = None) -> list[str]: ...
+    def update_patterns(self, *, affected_case_ids: list[str]) -> list[str]: ...
+
+class ReviewService(Protocol):
+    def apply(self, feedback: FeedbackDTO) -> None: ...
+    def list_pending(self) -> list[dict]: ...
+
+class QueryService(Protocol):
+    def search_cases(self, query: str, limit: int = 10) -> list[CaseDTO]: ...
+    def search_baselines(self, query: str, limit: int = 10) -> list[PatternDTO]: ...
+    def get_evidence(self, claim_id: str) -> dict: ...
+```
+
+**绝不以 Python 模块名作为外部 MCP 返回格式。** 服务函数返回 Pydantic DTO，MCP 与 UI 做薄适配。Repository 提供事务性数据读写，实现由 `store/` 独占。
+
+## 4. CLI 命令契约
+
+推荐统一为 `uv run baseline ...`（在 pyproject 中注册 console script）：
+
+```bash
+uv run baseline init
+uv run baseline import --text-file tests/fixtures/sample_01.md
+uv run baseline import --url https://example.org/article
+uv run baseline process --pending --mode live
+uv run baseline process --pending --mode fixture
+uv run baseline discover
+uv run baseline review-queue
+uv run baseline inspect --pattern-id pat_001
+uv run baseline serve-ui
+uv run baseline serve-mcp --transport stdio
+uv run pytest -q
+uv run ruff check .
+```
+
+V1 保证至少 `init/import/process/discover/serve-ui/serve-mcp` 可执行；命令级别错误使用非零退出码，不输出假的成功消息。
+
+## 5. MCP 工具契约（V1 只读）
+
+MCP Server 不复制业务逻辑，调用 QueryService。使用官方 Python SDK；本地默认 `stdio`，日志写 stderr，不向 stdout 打印调试内容。
+
+| tool | 输入 | 返回 |
+|---|---|---|
+| `search_baselines` | `query: str`, `limit: int=10`, `status: str|null` | id、名称、机制、状态、标签、证据等级、独立案例数量 |
+| `get_baseline` | `pattern_id: str` | 完整 PatternDTO、成员 Case 摘要、来源 Claim ID |
+| `search_cases` | `query: str`, `entity_id: str|null`, `limit: int=10` | Case 摘要、行为、观察结果、Claim ID |
+| `get_evidence` | `claim_id: str` | 原文引句、Document ID、URL、发表时间、来源属性、上下文段落 |
+
+回答上层 Agent 时必须可追溯，不允许 MCP 返回「这是行业共识」而不附入选案例数与来源。
+
+## 6. 人工反馈的确定性语义
+
+- `must_link(case_a,case_b)`：两案例应属于同一个行为模式候选，直到人工撤销。
+- `cannot_link(case_a,case_b)`：两案例不得在同一 Pattern 的有效支持集合内共同出现。
+- `exclude_case(pattern,case)`：将该 Case 从当前模式中移除，不妨碍它属于别的模式。
+- `mark_counterexample`：案例确实采用方法，但其结果与「方法有效」主张不一致；仍可能支持模式存在。
+- `rename/retag`：人工设值被标记为 override，新的 LLM 批处理不得无声覆盖。
+- 冲突操作（某两 Case 同时 must-link 和 cannot-link）进入审核队列；遵循**最新明确人工操作优先**，记录撤销旧规则原因，不需要庞大规则引擎。
+- Pattern 被拆分/合并时保持 `superseded_by` 引用与旧版本；不会让 MCP 中历史 ID 指向错误内容。
+
+## 7. 接口变更规则
+
+Contract Freeze 后：
+1. 可**新增** optional 字段，默认 null/空数组且可向后兼容。
+2. 改名字、改枚举、改返回结构、改主键逻辑必须由主 Agent 先调整 `CONTRACTS.md` 和 `domain/models.py`，再通知受影响模块。
+3. 不能通过各模块各自造 JSON 字段来解决冲突。
+4. 不要为了“未来可扩展”先做协议版本协商、RPC 框架或多包工作区；本地 Python 调用就够。
