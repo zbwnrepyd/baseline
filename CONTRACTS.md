@@ -257,9 +257,10 @@ Contract Freeze 后：
 
 本节整合 `REVISIONS.md` v1.2，覆盖前文中冲突的示例字段；持久化与 DTO 以本节为准。
 
-- `ExtractionResult = {document_id, extractor_id, prompt_version, origin_hint, claims, case_drafts}`；`CaseDraft` 有 `subject_text`、时间、`problem`、`action`、`target`、`mechanism_text`、`context`、`outcome_summary`、`pattern_text` 和 `claim_refs`，引用角色为 `action/context/outcome/counter`。每个草稿必须有有效行动引用。分段合并时重映射索引。
+- `ExtractionResult = {document_id, extractor_id, prompt_version, origin_hint, claims, case_drafts, errors}`，`errors` 为分段编号和可读错误的列表，默认空；部分分段失败时保留已保存的 Claim/草稿，文档标失败且可重试。`CaseDraft` 有 `subject_text`、时间、`problem`、`action`、`target`、`mechanism_text`、`context`、`outcome_summary`、`pattern_text` 和 `claim_refs`，引用角色为 `action/context/outcome/counter`。每个草稿必须有有效行动引用。分段合并时重映射索引。
 - `Extractor.extract(document_id, text) -> ExtractionResult`。证据偏移相对 `normalized_text`，由程序按原文分段计算；无唯一匹配标记 `needs_review`。`causal_relation` 使用 `none/asserted/supported_by_comparison`；Claim 和 Case 的 `review_state` 为 `auto/needs_review`。
 - 持久化新增 `case_drafts`，保存文档 ID、草稿及关联 Case；Case 表包含问题、结果摘要、模式文本、人物和产品。`case_claims.role` 是 Claim 分组的权威来源；DTO 提供 action/context/outcome/counter Claim ID。
+- Repository 提供 `save_claim`、实体别名读写、`bind_case_draft`；Document 保存抽取来源提示 `origin_hint`。同名别名允许歧义，不设置全局唯一约束。
 - 写抽取结果前先一对一匹配既有 Claim ID：同文档、可靠引句、主体及谓词/对象/时间口径一致才可沿用；歧义送审核。随后在一个事务中写 Claim 与草稿，并把索引转为稳定 Claim ID。不可删除历史引用的证据。
 - Case 自动合并以规范化主体、相容时间窗口、`pattern_text` 相似性为候选；草稿幂等键包含来源和草稿身份。Pattern 继承旧 ID 时做一对一匹配，拆分/合并保留沿革并防止反馈错绑。
 - `pattern_cases` 的 `membership=member/excluded` 与 `outcome=supports_effect/against_effect/unknown` 分开；有效行为反例仍计入模式存在。一个 Case 同时最多属于一个活动模式。`mark_counterexample` 不改变成员身份。

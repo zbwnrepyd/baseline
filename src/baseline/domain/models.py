@@ -23,6 +23,7 @@ class DocumentDTO(BaseModel):
     source_kind: str = "unknown"
     source_reliability: int | None = Field(default=None, ge=1, le=5)
     origin_group_id: str | None = None
+    origin_hint: str | None = None
     published_at: str | None = None
     ingested_at: datetime = Field(default_factory=utc_now)
     status: Literal["pending", "processed", "failed"] = "pending"
@@ -35,6 +36,13 @@ class EntityDTO(BaseModel):
     name: str
     canonical_key: str
     parent_company_id: str | None = None
+
+
+class EntityAliasDTO(BaseModel):
+    id: str = Field(default_factory=new_id)
+    entity_id: str
+    alias: str
+    normalized_alias: str
 
 
 class EntityRef(BaseModel):
@@ -110,6 +118,11 @@ class StoredCaseDraft(BaseModel):
     case_id: str | None = None
 
 
+class ExtractionError(BaseModel):
+    segment_index: int = Field(ge=0)
+    message: str
+
+
 class ExtractionResult(BaseModel):
     document_id: str
     extractor_id: str = "unknown"
@@ -117,6 +130,7 @@ class ExtractionResult(BaseModel):
     origin_hint: str | None = None
     claims: list[ClaimDTO] = Field(default_factory=list)
     case_drafts: list[CaseDraft] = Field(default_factory=list)
+    errors: list[ExtractionError] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_drafts(self):

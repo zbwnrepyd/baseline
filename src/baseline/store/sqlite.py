@@ -9,6 +9,7 @@ from baseline.domain.models import (
     CaseDTO,
     ClaimDTO,
     DocumentDTO,
+    EntityAliasDTO,
     EntityDTO,
     ExtractionResult,
     FeedbackDTO,
@@ -49,6 +50,11 @@ class SQLiteRepository:
                     id TEXT PRIMARY KEY, canonical_key TEXT NOT NULL, payload TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS entities_key ON entities(canonical_key);
+                CREATE TABLE IF NOT EXISTS entity_aliases (
+                    id TEXT PRIMARY KEY, entity_id TEXT NOT NULL REFERENCES entities(id),
+                    normalized_alias TEXT NOT NULL, payload TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS aliases_key ON entity_aliases(normalized_alias);
                 CREATE TABLE IF NOT EXISTS claims (
                     id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id),
                     active INTEGER NOT NULL DEFAULT 1, payload TEXT NOT NULL
@@ -143,6 +149,12 @@ class SQLiteRepository:
             if not row:
                 raise LookupError(f"document not found: {result.document_id}")
             document = DocumentDTO.model_validate_json(row["payload"])
+            if result.origin_hint is not None:
+                document.origin_hint = result.origin_hint
+                db.execute(
+                    "UPDATE documents SET payload = ? WHERE id = ?",
+                    (document.model_dump_json(), document.id),
+                )
             previous: dict[tuple, list[ClaimDTO]] = defaultdict(list)
             for old_row in db.execute(
                 "SELECT payload FROM claims WHERE document_id = ? AND active = 1",
@@ -150,10 +162,13 @@ class SQLiteRepository:
             ):
                 old = ClaimDTO.model_validate_json(old_row["payload"])
                 previous[self._claim_key(old)].append(old)
-            db.execute("UPDATE claims SET active = 0 WHERE document_id = ?", (result.document_id,))
-            db.execute(
-                "UPDATE case_drafts SET active = 0 WHERE document_id = ?", (result.document_id,)
-            )
+            if not result.errors:
+                db.execute(
+                    "UPDATE claims SET active = 0 WHERE document_id = ?", (result.document_id,)
+                )
+                db.execute(
+                    "UPDATE case_drafts SET active = 0 WHERE document_id = ?", (result.document_id,)
+                )
             claim_ids = []
             for claim in result.claims:
                 claim = claim.model_copy(deep=True)
@@ -197,6 +212,17 @@ class SQLiteRepository:
     def get_claim(self, claim_id: str) -> ClaimDTO | None:
         return self._get("claims", ClaimDTO, claim_id)
 
+    def save_claim(self, claim: ClaimDTO) -> None:
+        if claim.id is None:
+            raise ValueError("persisted claim requires an id")
+        with self._session() as db:
+            cursor = db.execute(
+                "UPDATE claims SET payload = ? WHERE id = ? AND document_id = ?",
+                (claim.model_dump_json(), claim.id, claim.document_id),
+            )
+            if not cursor.rowcount:
+                raise LookupError(f"claim not found: {claim.id}")
+
     def list_claims(self, document_id: str | None = None) -> list[ClaimDTO]:
         with self._session() as db:
             if document_id:
@@ -216,6 +242,18 @@ class SQLiteRepository:
             ).fetchall()
         return [StoredCaseDraft.model_validate_json(row["payload"]) for row in rows]
 
+    def bind_case_draft(self, draft_id: str, case_id: str) -> None:
+        with self._session() as db:
+            row = db.execute("SELECT payload FROM case_drafts WHERE id = ?", (draft_id,)).fetchone()
+            if row is None:
+                raise LookupError(f"case draft not found: {draft_id}")
+            stored = StoredCaseDraft.model_validate_json(row["payload"])
+            stored.case_id = case_id
+            db.execute(
+                "UPDATE case_drafts SET case_id = ?, payload = ? WHERE id = ?",
+                (case_id, stored.model_dump_json(), draft_id),
+            )
+
     def save_entity(self, entity: EntityDTO) -> None:
         with self._session() as db:
             db.execute(
@@ -226,6 +264,19 @@ class SQLiteRepository:
 
     def list_entities(self) -> list[EntityDTO]:
         return self._list("entities", EntityDTO)
+
+    def save_entity_alias(self, alias: EntityAliasDTO) -> None:
+        with self._session() as db:
+            db.execute(
+                "INSERT INTO entity_aliases(id, entity_id, normalized_alias, payload) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "entity_id=excluded.entity_id, normalized_alias=excluded.normalized_alias, "
+                "payload=excluded.payload",
+                (alias.id, alias.entity_id, alias.normalized_alias, alias.model_dump_json()),
+            )
+
+    def list_entity_aliases(self) -> list[EntityAliasDTO]:
+        return self._list("entity_aliases", EntityAliasDTO)
 
     def save_case(self, case: CaseDTO) -> None:
         with self._session() as db:

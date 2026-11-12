@@ -58,3 +58,56 @@ def test_incorrect_quote_offsets_are_marked_for_review(tmp_path):
     item.evidence.end = 10
     db.save_extraction(ExtractionResult(document_id=doc.id, claims=[item]))
     assert db.list_claims(doc.id)[0].review_state == "needs_review"
+
+
+def test_partial_extraction_keeps_previously_successful_claims(tmp_path):
+    from baseline.domain.models import ExtractionError
+    from baseline.store.sqlite import SQLiteRepository
+
+    db = SQLiteRepository(tmp_path / "baseline.sqlite3")
+    doc = db.save_document(document())
+    db.save_extraction(
+        ExtractionResult(
+            document_id=doc.id,
+            claims=[claim(doc.id, "推出", "工具"), claim(doc.id, "提高", "价格")],
+        )
+    )
+    db.save_extraction(
+        ExtractionResult(
+            document_id=doc.id,
+            claims=[claim(doc.id, "推出", "工具")],
+            errors=[ExtractionError(segment_index=1, message="invalid JSON")],
+        )
+    )
+    assert {c.predicate for c in db.list_claims(doc.id)} == {"推出", "提高"}
+
+
+def test_entity_alias_origin_hint_and_draft_binding_are_persisted(tmp_path):
+    from baseline.domain.models import CaseDraft, ClaimRef, EntityAliasDTO, EntityDTO
+    from baseline.store.sqlite import SQLiteRepository
+
+    db = SQLiteRepository(tmp_path / "baseline.sqlite3")
+    doc = db.save_document(document())
+    draft = CaseDraft(
+        subject_text="甲", action="推出工具", claim_refs=[ClaimRef(claim_index=0, role="action")]
+    )
+    db.save_extraction(
+        ExtractionResult(
+            document_id=doc.id,
+            origin_hint="采访原文",
+            claims=[claim(doc.id, "推出", "工具")],
+            case_drafts=[draft],
+        )
+    )
+    entity = EntityDTO(name="甲", canonical_key="甲")
+    db.save_entity(entity)
+    db.save_entity_alias(EntityAliasDTO(entity_id=entity.id, alias="公司甲", normalized_alias="公司甲"))
+    assert db.get_document(doc.id).origin_hint == "采访原文"
+    assert db.list_entity_aliases()[0].entity_id == entity.id
+    db.bind_case_draft(draft.id, "case-1")
+    assert db.list_case_drafts(doc.id)[0].case_id == "case-1"
+
+    saved = db.list_claims(doc.id)[0]
+    saved.subject.entity_id = entity.id
+    db.save_claim(saved)
+    assert db.get_claim(saved.id).subject.entity_id == entity.id
