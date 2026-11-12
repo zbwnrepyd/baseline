@@ -1,0 +1,193 @@
+from datetime import UTC, datetime
+from typing import Any, Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, Field, model_validator
+
+
+def new_id() -> str:
+    return str(uuid4())
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class DocumentDTO(BaseModel):
+    id: str = Field(default_factory=new_id)
+    title: str
+    raw_text: str
+    normalized_text: str
+    content_hash: str
+    source_url: str | None = None
+    source_kind: str = "unknown"
+    source_reliability: int | None = Field(default=None, ge=1, le=5)
+    origin_group_id: str | None = None
+    published_at: str | None = None
+    ingested_at: datetime = Field(default_factory=utc_now)
+    status: Literal["pending", "processed", "failed"] = "pending"
+    error: str | None = None
+
+
+class EntityDTO(BaseModel):
+    id: str = Field(default_factory=new_id)
+    kind: str = "unknown"
+    name: str
+    canonical_key: str
+    parent_company_id: str | None = None
+
+
+class EntityRef(BaseModel):
+    entity_id: str | None = None
+    text: str
+    kind: str = "unknown"
+
+
+class Evidence(BaseModel):
+    quote: str = Field(min_length=1)
+    start: int | None = Field(default=None, ge=0)
+    end: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def valid_range(self):
+        if (self.start is None) != (self.end is None):
+            raise ValueError("evidence offsets must both be present or absent")
+        if self.start is not None and self.end is not None and self.end <= self.start:
+            raise ValueError("evidence end must follow start")
+        return self
+
+
+class ClaimDTO(BaseModel):
+    id: str | None = None
+    document_id: str
+    subject: EntityRef
+    predicate: str = Field(min_length=1)
+    object: EntityRef
+    claim_kind: Literal["event", "metric", "statement"] = "statement"
+    modality: Literal["observed", "reported", "opinion", "forecast", "hypothesis"] = "reported"
+    event_time: str | None = None
+    qualifiers: dict[str, Any] = Field(default_factory=dict)
+    causal_relation: Literal["none", "asserted", "supported_by_comparison"] = "none"
+    evidence: Evidence
+    review_state: Literal["auto", "needs_review"] = "auto"
+
+    @model_validator(mode="after")
+    def missing_offsets_need_review(self):
+        if self.evidence.start is None or self.evidence.end is None:
+            self.review_state = "needs_review"
+        return self
+
+
+class ClaimRef(BaseModel):
+    claim_index: int = Field(ge=0)
+    role: Literal["action", "context", "outcome", "counter"]
+
+
+class CaseDraft(BaseModel):
+    id: str = Field(default_factory=new_id)
+    subject_text: str = Field(min_length=1)
+    time_start: str | None = None
+    time_end: str | None = None
+    problem: str | None = None
+    action: str = Field(min_length=1)
+    target: str | None = None
+    mechanism_text: str | None = None
+    context: str | None = None
+    outcome_summary: str | None = None
+    pattern_text: str = ""
+    claim_refs: list[ClaimRef] = Field(default_factory=list)
+
+
+class StoredClaimRef(BaseModel):
+    claim_id: str
+    role: Literal["action", "context", "outcome", "counter"]
+
+
+class StoredCaseDraft(BaseModel):
+    document_id: str
+    draft: CaseDraft
+    claim_refs: list[StoredClaimRef]
+    case_id: str | None = None
+
+
+class ExtractionResult(BaseModel):
+    document_id: str
+    extractor_id: str = "unknown"
+    prompt_version: str = "v1"
+    origin_hint: str | None = None
+    claims: list[ClaimDTO] = Field(default_factory=list)
+    case_drafts: list[CaseDraft] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_drafts(self):
+        for draft in self.case_drafts:
+            if not any(ref.role == "action" for ref in draft.claim_refs):
+                raise ValueError("each case draft requires an action claim")
+            if any(ref.claim_index >= len(self.claims) for ref in draft.claim_refs):
+                raise ValueError("case draft references a missing claim")
+        if any(claim.document_id != self.document_id for claim in self.claims):
+            raise ValueError("claim document_id must match extraction document_id")
+        return self
+
+
+class CaseDTO(BaseModel):
+    id: str = Field(default_factory=new_id)
+    primary_entity_id: str
+    subject_name: str = ""
+    actor_person_ids: list[str] = Field(default_factory=list)
+    product_ids: list[str] = Field(default_factory=list)
+    time_start: str | None = None
+    time_end: str | None = None
+    problem: str | None = None
+    action: str
+    target: str | None = None
+    mechanism_text: str | None = None
+    context: str | None = None
+    action_claim_ids: list[str] = Field(default_factory=list)
+    context_claim_ids: list[str] = Field(default_factory=list)
+    outcome_claim_ids: list[str] = Field(default_factory=list)
+    counter_claim_ids: list[str] = Field(default_factory=list)
+    source_origin_ids: list[str] = Field(default_factory=list)
+    outcome_summary: str | None = None
+    pattern_text: str = ""
+    review_state: Literal["auto", "needs_review"] = "auto"
+
+
+class PatternCaseLink(BaseModel):
+    case_id: str
+    membership: Literal["member", "excluded"] = "member"
+    outcome: Literal["supports_effect", "against_effect", "unknown"] = "unknown"
+
+
+class PatternStats(BaseModel):
+    distinct_primary_entities: int = 0
+    distinct_origin_groups: int = 0
+    cases_with_observed_outcomes: int = 0
+    cases_without_outcomes: int = 0
+
+
+class PatternDTO(BaseModel):
+    id: str = Field(default_factory=new_id)
+    name: str
+    summary: str
+    mechanism: str
+    conditions: list[str] = Field(default_factory=list)
+    generated_tags: list[str] = Field(default_factory=list)
+    status: Literal["candidate", "active", "disputed", "superseded", "archived"] = "candidate"
+    evidence_level: Literal[
+        "pattern_only", "observational_outcomes", "comparative_evidence"
+    ] = "pattern_only"
+    case_links: list[PatternCaseLink] = Field(default_factory=list)
+    stats: PatternStats = Field(default_factory=PatternStats)
+    version: int = 1
+    superseded_by: str | None = None
+
+
+class FeedbackDTO(BaseModel):
+    id: str = Field(default_factory=new_id)
+    target_type: Literal["claim", "entity", "document", "case", "pattern"]
+    target_id: str
+    operation: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    reason: str | None = None
+    created_at: datetime = Field(default_factory=utc_now)

@@ -15,7 +15,7 @@
                                   |
                         [主 Agent: 服务集成]
                                   |
-               [Agent D: Streamlit UI + MCP 薄适配]
+               [Agent D: 独立 Web UI + MCP 薄适配]
                                   |
                       [主 Agent: 端到端验收]
 ```
@@ -75,13 +75,13 @@ Agent D 可在 B/C 开发时使用冻结 DTO + fixture + QueryService mock 先�
 
 ### Agent D：UI / MCP
 
-**独占路径**：`src/baseline/ui/**`、`src/baseline/mcp_server.py`、`tests/unit/test_mcp*`、`tests/unit/test_ui*`。
+**独占路径**：`web/**`、`src/baseline/mcp_server.py`、`tests/unit/test_mcp*`、`tests/unit/test_ui*`。
 
 任务：
-1. Streamlit 六个基础页签：导入、事实、Case、Baseline、审核、搜索。
+1. 独立 React + TypeScript Web 客户端，六个基础页面：导入、事实、Case、Baseline、审核、搜索；通过 HTTP API 访问后端。
 2. 三元组表可看证据与来源；Baseline 可看计数、模式名称、关联 Cases、反例；审核按钮执行 Feedback Service。
 3. 只读 MCP tools：`search_baselines`、`get_baseline`、`search_cases`、`get_evidence`。
-4. UI/MCP 只通过冻结 Service 接口，前期用 fake QueryService 集成 fixture，不能直接改数据库表。
+4. Web 只调用 HTTP API，MCP 只通过冻结 Service 接口；前期可用测试替身，不能直接改数据库表。
 
 交付：本地可打开界面，MCP 使用 stdio 可列出工具并读取 fixture。不要做登录、OAuth、远程部署；留清晰扩展点即可。
 
@@ -156,3 +156,11 @@ MCP：已列出工具 ...；查询返回来源 ...
 ```
 
 不要在主链路没有跑通前宣布完成，不要给用户一堆防御性风险清单；聚焦真实可用性。
+
+## 8. 2026 修订：冻结与集成
+
+- Wave 0 由主 Agent 完成 DTO、Repository、CLI、HTTP 接口契约、共享 fixture 和最小 live Provider；真实样本及配置齐全时执行 Step 0 并等待确认，否则标明跳过。先提交完整 Wave 0，再打 `contract-v1`。
+- A 扩展导入、分段、抽取重试和 fixture；B 负责实体、来源、稳定 Claim/Case ID 和 Case；C 负责发现、反馈与 Pattern；D 负责独立 Web 与 MCP。主 Agent 独占 `domain/`、`store/`、`services/`、`api/`、CLI 和集成。
+- 共享 fixture 归主 Agent；各模块 fixture 归相应 Agent。按实际并发额度调度，独立 worktree 必须基于已提交的契约；契约变更由主 Agent 更新后通知受影响分支。
+- 合并前用 `git diff --name-only main...agent/x` 检查路径，`git merge --no-ff --no-commit` 后运行相关测试与全量门禁，通过后提交。
+- 集成测试覆盖纯观点文只有 Claim、编辑过的转载、重抽反馈、must/cannot link、反例主体数、幂等和 HTTP/MCP 证据追溯。额外覆盖 Claim/Pattern 一对一身份匹配、未知来源不误晋级及上游反馈影响下游。

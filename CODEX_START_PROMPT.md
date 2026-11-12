@@ -5,11 +5,11 @@
 ## 按顺序做
 
 1. 没有 git 就 `git init`，把现有文档提交为第一个 commit。
-2. 把 `REVISIONS.md` 的每一条合入 `BASELINE_SPEC.md`、`CONTRACTS.md`、`PARALLEL_PLAN.md`，然后把它移到 `docs/archive/`。此后的依据只有这三份加 `AGENTS.md`。
+2. 若根目录仍有 `REVISIONS.md`，把修订合入 `BASELINE_SPEC.md`、`CONTRACTS.md`、`PARALLEL_PLAN.md`，然后移到 `docs/archive/`。此后的依据是现行规格和 `AGENTS.md`。
 3. 实现 Wave 0：项目骨架、`domain/` 的 DTO 与 Protocol、`store/` 与迁移、CLI 骨架、共享 fixture，以及最小 live 抽取（一个 Provider、一版提示词，输出 Claim 和 CaseDraft）。
 4. Step 0：对 `data/samples/` 的真实文章跑 live 抽取，写出 `data/step0_report.md`。样本暴露出契约问题就现在改契约。
 5. 跑了 Step 0 就停一次，把报告要点发给我，等我确认。这是全程唯一需要等我的地方。没有 key 或样本则跳过 Step 0 直接继续，并在最终汇报第一行写「真实抽取未验证」。
-6. 打 tag `contract-v1`。按 `HANDOFF.md` 给 A、B、C、D 各写一份任务书并派发，每个子 Agent 一个 worktree。四个角色按你实际可用的并发额度调度，额度不够就分批。
+6. 提交通过检查的 Wave 0 文档与代码，再打 tag `contract-v1`。按 `HANDOFF.md` 给 A、B、C、D 各写一份任务书并派发，每个子 Agent 一个 worktree。四个角色按你实际可用的并发额度调度，额度不够就分批。
 7. 按 `PARALLEL_PLAN.md` 的集成顺序逐个合入，每次合入都跑测试。最后做端到端验收，并根据真实代码生成 `ARCHITECTURE.md`。
 
 ## 什么叫做得好

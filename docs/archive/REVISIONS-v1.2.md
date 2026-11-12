@@ -1,5 +1,7 @@
 # Baseline — 修订 v1.2
 
+> 已合入项目规格；前后端分离及证据规则以现行 `BASELINE_SPEC.md` 与 `CONTRACTS.md` 为准。
+
 > 修订 `BASELINE_SPEC.md`、`CONTRACTS.md`、`PARALLEL_PLAN.md`，完整替代 v1.1。
 > 这是临时文件：主 Agent 在 Wave 0 第一步把每一条合入对应文档，然后移到 `docs/archive/`。
 > 文中数值都是可配置的起步值。

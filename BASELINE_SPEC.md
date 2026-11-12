@@ -159,7 +159,7 @@ V1 只用一个 SQLite 数据库 `data/baseline.sqlite3`；逻辑上把 `documen
 
 ## 6. 极简界面
 
-使用 Streamlit，**单个 App**，六个页面/标签：
+使用独立 React + TypeScript Web 应用，通过 HTTP API 调用后端；六个页面/标签：
 
 1. **导入**：URL/正文/Markdown/CSV 上传；查看导入、处理进度与错误。
 2. **事实**：三元组表格（主体、关系、客体、时间、证据状态、来源）；按公司/产品/人物筛选；点开查看原文片段。可选单实体一跳关系图，V1 不强制整图画布。
@@ -172,15 +172,15 @@ UI 优先信息密度、可跳转、可编辑；不做仪表盘造型、动画�
 
 ## 7. API 与跨端调用
 
-- 业务能力通过稳定的 Python 服务函数暴露，Streamlit 和 MCP 共用同一 service，不互相调用 UI 实现。
+- 业务能力通过稳定的 Python 服务函数暴露；FastAPI HTTP 接口、CLI 和 MCP 共用同一 service。独立 Web 前端只调用 HTTP API。
 - V1 本地 MCP 以 `stdio` 运行；至少提供 `search_baselines`、`get_baseline`、`search_cases`、`get_evidence`，全部只读。
 - ChatGPT 等不能直接访问本机 stdio 的客户端，需后续部署**远程 HTTPS + Streamable HTTP + 相应授权**；这不应阻塞本地 MVP。MCP 官方 Python SDK 已提供 stdio 和 Streamable HTTP。当前 SDK v2 是稳定线；按实际安装版本锁定接口，避免混用 v1 示例。
 - 外部调用返回结构化 JSON + 来源 ID / URL / 原文引用，不直接返回没有根据的「行业普遍如此」判断。
-- V1 不需要另外写 REST 服务，除非 UI 之外确有调用需求；MCP service 先抽象，未来可增加 FastAPI 薄适配层。
+- V1 提供 FastAPI HTTP 服务和 OpenAPI Schema，供独立 Web 客户端及外部工具调用；HTTP、CLI、MCP 均为同一服务层的薄适配器。
 
 ## 8. 技术与运行
 
-**依赖策略**：Python 3.12、`uv`、`pydantic`、`sqlite3`、`trafilatura`、`httpx`（可选 URL 抓取）、`sentence-transformers` 或等价可替换 Embedding 提供者、`scikit-learn`、`streamlit`、`mcp`、`pytest`、`ruff`。优先锁文件 `uv.lock`。
+**依赖策略**：后端 Python 3.12+、`uv`、`fastapi`、`pydantic`、`sqlite3`、`trafilatura`、`httpx`、可替换 Embedding 提供者、`scikit-learn`、`mcp`、`pytest`、`ruff`；前端 React、TypeScript、Vite。锁定 Python 和 npm 依赖，模型型号与服务地址通过配置选择。
 
 **默认结构**：
 
@@ -202,9 +202,10 @@ baseline/
 │   ├── discovery/        # embedding, cluster, summarize, promote
 │   ├── review/           # feedback/replay
 │   ├── services/         # application operations and search
-│   ├── ui/               # Streamlit
+│   ├── api/              # FastAPI HTTP adapter
 │   ├── mcp_server.py     # MCP read-only adapter
 │   └── cli.py            # import/process/discover commands
+├── web/                  # 独立 React + TypeScript 前端
 ├── tests/
 │   ├── unit/
 │   ├── integration/
@@ -229,7 +230,7 @@ baseline/
 ## 10. 交付与验收（必须有真实端到端）
 
 **最低成功演示**：
-1. `uv sync`、初始化数据库，启动 Streamlit。
+1. `uv sync`、初始化数据库，启动 API 与独立 Web 前端。
 2. 导入 10—20 篇带重复、冲突、经营动作和结果的 fixture/文章，保留原文。
 3. 抽取并查看三元组；至少一种实体关系可点击回溯到具体文章证据。
 4. 能看到跨文章合并后的同一个 Case，且重复转载没有增加独立案例数。
@@ -259,3 +260,17 @@ baseline/
 - SQLite FTS5：https://www.sqlite.org/fts5.html
 
 > 本规范是可实施的初始架构，而非宣称有一种已在行业中证实的“最优”设计。Codex 可以在不改变核心领域不变量的前提下，选择更少代码、更轻依赖的等价实现。
+
+## 13. 2026 修订：范围、抽取、反馈与独立前端
+
+本节整合 `REVISIONS.md` v1.2 和用户对前后端分离的最新要求；本节与前文示例不一致时以本节及 `CONTRACTS.md` 为准。
+
+- 文档均可抽取 Claim 并检索；只有明确主体与行动的内容生成 Case。Case 与 Pattern 面向可比较的行为，不预设领域分类。
+- 短文整篇、长文按段落抽取 Claim 与 CaseDraft；每段校验失败可重试一次，失败保留错误，其余段继续。每个 CaseDraft 至少引用一条行动 Claim；各段的 Claim 索引拼接时必须重映射。
+- 模型只返回证据引句；程序在对应原文分段中定位。无匹配或多处歧义标记待审，不把无可靠证据的案例计入晋级。
+- 相同主体、重叠时间窗口及行动相似性用于 Case 合并候选；时间未知或歧义需保守处理。同一草稿的幂等标识包含来源身份，不把跨时间的重复行动当成同一事件。
+- 来源分组记录原始出处及依据；相似文本和来源提示只是候选，未知独立性不能自动算作多个独立来源。人工可纠正归组。
+- Pattern 的成员关系与效果评价分开；反例不减少模式存在的主体数。发现顺序为聚类、模型复核、人工约束、统计、晋级；人工约束不能被自动运行推翻。
+- 人工更正与关联在对应的下游计算前生效；人工命名、标签、条件和成员关系优先，计数、状态、证据等级可按规则重算。冲突进入审核，不删除历史证据。
+- Step 0 在最小 live 抽取完成之后、契约冻结之前执行；有真实样本和模型配置时输出报告并等待用户确认。缺少任一条件时跳过，明确报告真实抽取未验证。
+- Web 前端与 Python API 独立构建和运行；后端服务层同时供 HTTP、CLI、只读 MCP 使用。不存在预设的未来模型名称，提供可配置模型适配器。

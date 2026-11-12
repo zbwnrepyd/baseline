@@ -61,7 +61,7 @@ git rebase main       # 在子 Agent 的 worktree 里执行
 ## 4. 合入顺序
 
 A（导入与抽取）→ B（实体与 Case）→ C（发现与反馈）→ D（UI 与 MCP）。
-D 合入时把 fake QueryService 换成真实 `services/`。
+D 合入时让 Web 调用真实 HTTP API，并把 MCP 的测试替身换成真实 `services/`。
 全部合入后跑一次完整演示：导入 fixture → process → discover → 人工排除一个 Case → 重跑 → MCP 查询取回证据。
 
 ## 5. `ARCHITECTURE.md`（验收通过后由主 Agent 生成）

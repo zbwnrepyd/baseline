@@ -27,7 +27,7 @@
 | `cases` | `id`, `primary_entity_id`, `action`, `target`, `mechanism_text`, `context`, `time_start?`, `time_end?`, `case_fingerprint`, `review_state` | Case 不等于公司；同一公司可以多 Case |
 | `case_claims` | `(case_id, claim_id, role)` | `role=action/context/outcome/counter` |
 | `patterns` | `id`, `name`, `mechanism`, `summary`, `conditions_json`, `generated_tags_json`, `status`, `evidence_level`, `version`, `created_at`, `updated_at`, `review_lock?` | 稳定 ID；无证据不升级 active |
-| `pattern_cases` | `(pattern_id, case_id)`, `stance` | `support/counter/unknown/irrelevant`；不可重复计算 |
+| `pattern_cases` | `(pattern_id, case_id)`, `membership`, `outcome` | 成员关系与效果评价分开；不可重复计算 |
 | `pattern_versions` | `id`, `pattern_id`, `version`, `snapshot_json`, `change_reason`, `created_at` | 改变定义/条件时记录历史 |
 | `feedback` | `id`, `target_type`, `target_id`, `operation`, `payload_json`, `reason`, `created_at` | 所有人工操作可重放，不被批处理清除 |
 | `jobs` | `id`, `kind`, `status`, `input_ref`, `error`, `started_at`, `finished_at` | 失败可重试；进度可见 |
@@ -166,7 +166,7 @@
 from typing import Protocol, Sequence
 
 class Extractor(Protocol):
-    def extract(self, document_id: str, text: str) -> list[ClaimDTO]: ...
+    def extract(self, document_id: str, text: str) -> ExtractionResult: ...
 
 class Embedder(Protocol):
     def encode(self, texts: Sequence[str]) -> list[list[float]]: ...
@@ -192,8 +192,9 @@ class ReviewService(Protocol):
     def list_pending(self) -> list[dict]: ...
 
 class QueryService(Protocol):
-    def search_cases(self, query: str, limit: int = 10) -> list[CaseDTO]: ...
-    def search_baselines(self, query: str, limit: int = 10) -> list[PatternDTO]: ...
+    def search_cases(self, query: str, limit: int = 10, entity_id: str | None = None) -> list[CaseDTO]: ...
+    def search_baselines(self, query: str, limit: int = 10, status: str | None = None) -> list[PatternDTO]: ...
+    def get_baseline(self, pattern_id: str) -> PatternDTO: ...
     def get_evidence(self, claim_id: str) -> dict: ...
 ```
 
@@ -212,13 +213,14 @@ uv run baseline process --pending --mode fixture
 uv run baseline discover
 uv run baseline review-queue
 uv run baseline inspect --pattern-id pat_001
-uv run baseline serve-ui
+uv run baseline serve-api
+npm --prefix web run dev
 uv run baseline serve-mcp --transport stdio
 uv run pytest -q
 uv run ruff check .
 ```
 
-V1 保证至少 `init/import/process/discover/serve-ui/serve-mcp` 可执行；命令级别错误使用非零退出码，不输出假的成功消息。
+V1 保证至少 `init/import/process/discover/serve-api/serve-mcp` 可执行；命令级别错误使用非零退出码，不输出假的成功消息。
 
 ## 5. MCP 工具契约（V1 只读）
 
@@ -250,3 +252,18 @@ Contract Freeze 后：
 2. 改名字、改枚举、改返回结构、改主键逻辑必须由主 Agent 先调整 `CONTRACTS.md` 和 `domain/models.py`，再通知受影响模块。
 3. 不能通过各模块各自造 JSON 字段来解决冲突。
 4. 不要为了“未来可扩展”先做协议版本协商、RPC 框架或多包工作区；本地 Python 调用就够。
+
+## 8. 2026 修订：抽取、身份、反馈与 HTTP 契约
+
+本节整合 `REVISIONS.md` v1.2，覆盖前文中冲突的示例字段；持久化与 DTO 以本节为准。
+
+- `ExtractionResult = {document_id, extractor_id, prompt_version, origin_hint, claims, case_drafts}`；`CaseDraft` 有 `subject_text`、时间、`problem`、`action`、`target`、`mechanism_text`、`context`、`outcome_summary`、`pattern_text` 和 `claim_refs`，引用角色为 `action/context/outcome/counter`。每个草稿必须有有效行动引用。分段合并时重映射索引。
+- `Extractor.extract(document_id, text) -> ExtractionResult`。证据偏移相对 `normalized_text`，由程序按原文分段计算；无唯一匹配标记 `needs_review`。`causal_relation` 使用 `none/asserted/supported_by_comparison`；Claim 和 Case 的 `review_state` 为 `auto/needs_review`。
+- 持久化新增 `case_drafts`，保存文档 ID、草稿及关联 Case；Case 表包含问题、结果摘要、模式文本、人物和产品。`case_claims.role` 是 Claim 分组的权威来源；DTO 提供 action/context/outcome/counter Claim ID。
+- 写抽取结果前先一对一匹配既有 Claim ID：同文档、可靠引句、主体及谓词/对象/时间口径一致才可沿用；歧义送审核。随后在一个事务中写 Claim 与草稿，并把索引转为稳定 Claim ID。不可删除历史引用的证据。
+- Case 自动合并以规范化主体、相容时间窗口、`pattern_text` 相似性为候选；草稿幂等键包含来源和草稿身份。Pattern 继承旧 ID 时做一对一匹配，拆分/合并保留沿革并防止反馈错绑。
+- `pattern_cases` 的 `membership=member/excluded` 与 `outcome=supports_effect/against_effect/unknown` 分开；有效行为反例仍计入模式存在。一个 Case 同时最多属于一个活动模式。`mark_counterexample` 不改变成员身份。
+- `must_link` 和 `cannot_link` 对最终结果生效；按 must-link 连通分量处理 cannot-link。真正冲突进入审核，保留明确的人工操作。Claim/实体、Case、Pattern 各阶段消费前应用对应反馈，统计和晋级在最终反馈后执行。
+- `QueryService` 支持 `get_baseline` 及 Pattern 状态、Case 主体筛选；四个 MCP 工具仍为只读。HTTP API 以 Pydantic DTO 导出 OpenAPI，前端不直接访问存储。错误通过非成功状态码返回可读信息。
+- HTTP 路由：`GET /api/health`；`GET/POST /api/documents`；`GET /api/documents/{id}`；`POST /api/process`；`GET /api/claims`；`GET /api/cases`、`GET /api/cases/{id}`；`POST /api/discover`；`GET /api/patterns`、`GET /api/patterns/{id}`；`POST /api/feedback`；`GET /api/evidence/{claim_id}`；`GET /api/search`。上传、URL、CSV 使用明确的请求类型并保留原文。
+- 反馈 P0 包括原 §2.4 的操作、`set_origin_group`、`include_case`。`rename`、`retag`、`mark_case_counterexample`、`mark_case_irrelevant`、`mark_case_support` 分别映射到 `rename_pattern`、`retag_pattern`、`mark_counterexample`、`exclude_case`、`include_case`。

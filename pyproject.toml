@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "baseline"
+version = "0.1.0"
+description = "Evidence-driven case and pattern discovery"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "httpx>=0.27",
+    "mcp>=1.12",
+    "pydantic>=2.9",
+    "trafilatura>=2.0",
+    "uvicorn>=0.30",
+]
+
+[project.optional-dependencies]
+discovery = ["scikit-learn>=1.5", "sentence-transformers>=3"]
+
+[project.scripts]
+baseline = "baseline.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.9"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/baseline"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100

@@ -32,13 +32,13 @@
 | 逐层可回溯：任一 Pattern 能一路查到原文引句 | `baseline inspect --pattern-id`、`test_e2e_traceability` |
 | 重跑稳定：重复运行不改 ID，重抽不丢人工反馈 | `test_rerun_idempotent`、`test_reextract_keeps_feedback` |
 | 模型可替换：fixture 与 live 走同一条代码路径，换模型只改 `.env` | 两种模式跑同一组集成测试 |
-| 单一入口：UI、CLI、MCP 只调用 `services/`，自身没有 SQL 和业务判断 | `test_boundaries` |
+| 单一业务服务：HTTP API、CLI、MCP 只调用 `services/`；Web 前端只调用 HTTP API，不直接访问数据库 | `test_boundaries`、API 集成测试 |
 
 架构好坏按这五条判断。不为了显得先进而增加组件。
 
 ## 工程风格
 
-- Python 3.12+，单代码库，单 SQLite，`uv`，Pydantic，Streamlit，官方 MCP Python SDK。
+- 前后端完全分离：独立 React + TypeScript + Vite 前端，Python 3.12+ / FastAPI 后端，通过 HTTP 与 OpenAPI 契约交互；单代码库、单 SQLite、`uv`、Pydantic、官方 MCP Python SDK。
 - 写最少、最直接、能测试的代码。
 - 只在四处做校验：LLM 输出的 JSON、外部输入、数据库写入、证据引句匹配。出错就显示错误并允许重试。
 - 不加微服务、消息队列、图数据库、Redis、权限系统、抽象工厂，也不为将来建空表和空接口。
@@ -64,7 +64,9 @@ uv run ruff check .
 uv run baseline init
 uv run baseline process --pending --mode fixture
 uv run baseline discover
-uv run baseline serve-ui
+uv run baseline serve-api
+npm --prefix web install
+npm --prefix web run dev
 ```
 
 命令尚未实现时，先写最简单的真实入口再迭代，不留假返回值。
