@@ -155,6 +155,15 @@ class SQLiteRepository:
                     "UPDATE documents SET payload = ? WHERE id = ?",
                     (document.model_dump_json(), document.id),
                 )
+            protected = set()
+            for row in db.execute("SELECT payload FROM feedback WHERE operation IN ('merge_cases', 'split_case')"):
+                feedback = FeedbackDTO.model_validate_json(row["payload"])
+                protected.update(feedback.payload.get("_case_ids", []))
+            prior_drafts = [StoredCaseDraft.model_validate_json(row["payload"])
+                            for row in db.execute(
+                                "SELECT payload FROM case_drafts WHERE document_id = ? AND active = 1",
+                                (result.document_id,))]
+            controlled_drafts = [draft for draft in prior_drafts if draft.case_id in protected]
             previous: dict[tuple, list[ClaimDTO]] = defaultdict(list)
             for old_row in db.execute(
                 "SELECT payload FROM claims WHERE document_id = ? AND active = 1",
@@ -193,20 +202,35 @@ class SQLiteRepository:
                     "ON CONFLICT(id) DO UPDATE SET active=1, payload=excluded.payload",
                     (claim.id, result.document_id, claim.model_dump_json()),
                 )
+            matched_controlled = set()
             for draft in result.case_drafts:
+                action_ids = {claim_ids[ref.claim_index] for ref in draft.claim_refs if ref.role == "action"}
+                matches = [old for old in controlled_drafts
+                           if {ref.claim_id for ref in old.claim_refs if ref.role == "action"} == action_ids]
+                if len(matches) > 1 or (matches and matches[0].draft.id in matched_controlled):
+                    raise ValueError("case feedback draft match is ambiguous; review required")
+                if matches:
+                    old_draft = matches[0].draft
+                    stable_fields = ("subject_text", "time_start", "time_end", "action", "pattern_text")
+                    if any(getattr(old_draft, field) != getattr(draft, field) for field in stable_fields):
+                        raise ValueError("case feedback draft changed; review required")
+                    matched_controlled.add(old_draft.id)
                 stored = StoredCaseDraft(
                     document_id=result.document_id,
                     draft=draft,
+                    case_id=matches[0].case_id if matches else None,
                     claim_refs=[
                         StoredClaimRef(claim_id=claim_ids[ref.claim_index], role=ref.role)
                         for ref in draft.claim_refs
                     ],
                 )
                 db.execute(
-                    "INSERT INTO case_drafts(id, document_id, active, payload) VALUES (?, ?, 1, ?) "
-                    "ON CONFLICT(id) DO UPDATE SET active=1, payload=excluded.payload",
-                    (draft.id, result.document_id, stored.model_dump_json()),
+                    "INSERT INTO case_drafts(id, document_id, case_id, active, payload) VALUES (?, ?, ?, 1, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET case_id=excluded.case_id, active=1, payload=excluded.payload",
+                    (draft.id, result.document_id, stored.case_id, stored.model_dump_json()),
                 )
+            if len(matched_controlled) != len(controlled_drafts):
+                raise ValueError("case feedback draft match is missing; review required")
             return claim_ids
 
     def get_claim(self, claim_id: str) -> ClaimDTO | None:
@@ -297,7 +321,7 @@ class SQLiteRepository:
         return self._get("cases", CaseDTO, case_id)
 
     def list_cases(self) -> list[CaseDTO]:
-        return self._list("cases", CaseDTO)
+        return [case for case in self._list("cases", CaseDTO) if case.status == "active"]
 
     def save_pattern(self, pattern: PatternDTO) -> None:
         with self._session() as db:
@@ -322,6 +346,117 @@ class SQLiteRepository:
 
     def list_patterns(self) -> list[PatternDTO]:
         return self._list("patterns", PatternDTO)
+
+    def apply_case_feedback(self, feedback: FeedbackDTO) -> None:
+        """Atomically merge a source case or split selected draft IDs from a case.
+
+        merge_cases: target_id is retained, payload.case_id is superseded.
+        split_case: target_id is retained, payload.draft_ids move to a new case.
+        Pattern-linked cases and cases with existing decisions require review.
+        """
+        if feedback.target_type != "case" or feedback.operation not in {"merge_cases", "split_case"}:
+            raise ValueError("invalid case feedback")
+        with self._session() as db:
+            def get_case(case_id: str) -> CaseDTO:
+                row = db.execute("SELECT payload FROM cases WHERE id = ?", (case_id,)).fetchone()
+                if not row:
+                    raise LookupError(f"case not found: {case_id}")
+                case = CaseDTO.model_validate_json(row["payload"])
+                if case.status != "active":
+                    raise ValueError("case is not active")
+                return case
+
+            target = get_case(feedback.target_id)
+            source = None
+            if feedback.operation == "merge_cases":
+                source_id = feedback.payload.get("case_id")
+                if not isinstance(source_id, str) or not source_id or source_id == target.id:
+                    raise ValueError("merge_cases requires a different case_id")
+                source = get_case(source_id)
+                if source.primary_entity_id != target.primary_entity_id:
+                    raise ValueError("cannot merge cases with different primary entities")
+            ids = {target.id} | ({source.id} if source else set())
+            for case_id in ids:
+                if db.execute("SELECT 1 FROM pattern_cases WHERE case_id = ?", (case_id,)).fetchone():
+                    raise ValueError("case has pattern links; review required")
+            for row in db.execute("SELECT payload FROM feedback"):
+                old = FeedbackDTO.model_validate_json(row["payload"])
+                referenced = {old.target_id} | set(old.payload.get("_case_ids", []))
+                if isinstance(old.payload.get("case_id"), str):
+                    referenced.add(old.payload["case_id"])
+                if old.target_type == "case" and ids & referenced:
+                    raise ValueError("case has existing feedback; review required")
+            placeholders = ",".join("?" for _ in ids)
+            drafts = [StoredCaseDraft.model_validate_json(row["payload"]) for row in db.execute(
+                f"SELECT payload FROM case_drafts WHERE active = 1 AND case_id IN ({placeholders})",
+                tuple(ids))]
+            roles = ("action", "context", "outcome", "counter")
+            for case in (target, source) if source else (target,):
+                group = [draft for draft in drafts if draft.case_id == case.id]
+                if not group:
+                    raise ValueError("case has no bound drafts; review required")
+                refs = {(ref.claim_id, ref.role) for draft in group for ref in draft.claim_refs}
+                actual = {(claim_id, role) for role in roles for claim_id in getattr(case, f"{role}_claim_ids")}
+                if refs != actual or not any(role == "action" for _, role in refs):
+                    raise ValueError("case evidence is not fully represented by drafts; review required")
+            if source:
+                moved = [draft for draft in drafts if draft.case_id == source.id]
+                retained = [draft for draft in drafts if draft.case_id == target.id] + moved
+                source.status, source.superseded_by = "superseded", target.id
+                changed = [target, source]
+                destination = target
+            else:
+                selected = feedback.payload.get("draft_ids")
+                if not isinstance(selected, list) or not selected or any(not isinstance(x, str) for x in selected):
+                    raise ValueError("split_case requires a nonempty list of draft_ids")
+                selected = set(selected)
+                all_ids = {draft.draft.id for draft in drafts}
+                if not selected < all_ids:
+                    raise ValueError("split_case requires a proper subset of bound drafts")
+                moved = [draft for draft in drafts if draft.draft.id in selected]
+                retained = [draft for draft in drafts if draft.draft.id not in selected]
+                left = {(ref.claim_id, ref.role) for draft in moved for ref in draft.claim_refs}
+                right = {(ref.claim_id, ref.role) for draft in retained for ref in draft.claim_refs}
+                if left & right or not all(any(ref.role == "action" for d in group for ref in d.claim_refs)
+                                           for group in (moved, retained)):
+                    raise ValueError("split has shared evidence or missing action; review required")
+                destination = target.model_copy(deep=True, update={"id": new_id()})
+                changed = [target, destination]
+                ids.add(destination.id)
+            def assign(case: CaseDTO, group: list[StoredCaseDraft]) -> None:
+                for role in roles:
+                    setattr(case, f"{role}_claim_ids", sorted({ref.claim_id for draft in group
+                                                             for ref in draft.claim_refs if ref.role == role}))
+                case.source_origin_ids = sorted({doc.origin_group_id for draft in group
+                    if (doc_row := db.execute("SELECT payload FROM documents WHERE id = ?",
+                                              (draft.document_id,)).fetchone())
+                    if (doc := DocumentDTO.model_validate_json(doc_row["payload"])).origin_group_id})
+            assign(target, retained)
+            if source is None:
+                assign(destination, moved)
+                for case, group in ((target, retained), (destination, moved)):
+                    draft = group[0].draft
+                    for field in ("time_start", "time_end", "problem", "action", "target", "mechanism_text",
+                                  "context", "outcome_summary", "pattern_text"):
+                        setattr(case, field, getattr(draft, field))
+            for case in changed:
+                db.execute("INSERT INTO cases(id, primary_entity_id, payload) VALUES (?, ?, ?) "
+                           "ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, "
+                           "primary_entity_id=excluded.primary_entity_id",
+                           (case.id, case.primary_entity_id, case.model_dump_json()))
+                db.execute("DELETE FROM case_claims WHERE case_id = ?", (case.id,))
+                for role in roles:
+                    for claim_id in getattr(case, f"{role}_claim_ids"):
+                        db.execute("INSERT INTO case_claims(case_id, claim_id, role) VALUES (?, ?, ?)",
+                                   (case.id, claim_id, role))
+            for draft in moved:
+                draft.case_id = destination.id
+                db.execute("UPDATE case_drafts SET case_id = ?, payload = ? WHERE id = ?",
+                           (destination.id, draft.model_dump_json(), draft.draft.id))
+            feedback.payload["_case_ids"] = sorted(ids)
+            db.execute("INSERT INTO feedback(id, target_type, target_id, operation, payload) VALUES (?, ?, ?, ?, ?)",
+                       (feedback.id, feedback.target_type, feedback.target_id, feedback.operation,
+                        feedback.model_dump_json()))
 
     def save_feedback(self, feedback: FeedbackDTO) -> None:
         with self._session() as db:
