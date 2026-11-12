@@ -400,4 +400,46 @@ def test_retracted_action_claims_cannot_support_active_pattern(repo):
     pattern = repo.get_pattern(pid)
     assert pattern.status == "candidate"
     assert pattern.stats.distinct_origin_groups == 0
+    assert pattern.stats.distinct_primary_entities == 0
+    assert pattern.stats.cases_with_observed_outcomes == 0
+    assert pattern.stats.cases_without_outcomes == 0
     assert len(pattern.case_links) == 4
+
+
+def test_retracted_case_not_counted_even_if_outcome_remains_active(repo):
+    from baseline.discovery import discover
+
+    text = "独立结果报告显示增长"
+    doc = DocumentDTO(
+        id="result-doc",
+        title="结果",
+        raw_text=text,
+        normalized_text=text,
+        content_hash="result-hash",
+        origin_group_id="result-origin",
+    )
+    repo.save_document(doc)
+    claim = ClaimDTO(
+        document_id=doc.id,
+        subject=EntityRef(text="主体0"),
+        predicate="报告",
+        object=EntityRef(text="增长"),
+        modality="reported",
+        causal_relation="supported_by_comparison",
+        evidence=Evidence(quote=text, start=0, end=len(text)),
+    )
+    result_id = repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim]))[0]
+    case = repo.get_case("c0")
+    case.outcome_claim_ids = [result_id]
+    repo.save_case(case)
+    pid = discover(repo, Embedder(), Reviewer())[0]
+    assert repo.get_pattern(pid).stats.cases_with_observed_outcomes == 1
+    repo.save_extraction(ExtractionResult(document_id="d0", claims=[]))
+    assert discover(repo, Embedder(), Reviewer()) == [pid]
+    pattern = repo.get_pattern(pid)
+    assert pattern.stats.distinct_primary_entities == 3
+    assert pattern.stats.cases_with_observed_outcomes == 0
+    assert pattern.stats.cases_without_outcomes == 3
+    assert pattern.evidence_level == "pattern_only"
+    assert pattern.status == "candidate"
+    assert {link.case_id for link in pattern.case_links} == {"c0", "c1", "c2", "c3"}
