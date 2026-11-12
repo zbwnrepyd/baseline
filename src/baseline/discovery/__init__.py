@@ -119,7 +119,7 @@ def _clusters(cases, vectors, feedback, old_patterns, threshold):
     return groups
 
 
-def _evidence(repo, case):
+def _evidence(repo, case, active_claims):
     origins = set()
     reliable = False
     observed_outcome = False
@@ -130,7 +130,7 @@ def _evidence(repo, case):
         + case.outcome_claim_ids
         + case.counter_claim_ids
     ):
-        claim = repo.get_claim(claim_id)
+        claim = active_claims.get(claim_id)
         if not claim:
             continue
         doc = repo.get_document(claim.document_id)
@@ -143,8 +143,6 @@ def _evidence(repo, case):
             and ev.end is not None
             and doc.normalized_text[ev.start : ev.end] == ev.quote
         )
-        if valid and doc.origin_group_id:
-            origins.add(doc.origin_group_id)
         if (
             claim_id in case.action_claim_ids
             and valid
@@ -152,6 +150,8 @@ def _evidence(repo, case):
             and claim.modality in {"reported", "observed"}
         ):
             reliable = True
+            if doc.origin_group_id:
+                origins.add(doc.origin_group_id)
         if (
             claim_id in case.outcome_claim_ids + case.counter_claim_ids
             and valid
@@ -188,6 +188,7 @@ def discover(
         raise ValueError("embedder returned the wrong number of vectors")
     groups = _clusters(cases, vectors, feedback, old, similarity_threshold)
     by_id = {case.id: case for case in cases}
+    active_claims = {claim.id: claim for claim in repo.list_claims() if claim.id is not None}
     # An old identity is inherited only where overlap is unambiguous in both directions.
     old_members = {
         pid: {x.case_id for x in p.case_links if x.membership == "member"} for pid, p in old.items()
@@ -240,7 +241,7 @@ def discover(
             elif op in {"retag_pattern", "retag"}:
                 tags = payload["tags"]
         members = [by_id[x.case_id] for x in links.values() if x.membership == "member"]
-        evidence = [_evidence(repo, case) for case in members]
+        evidence = [_evidence(repo, case, active_claims) for case in members]
         origins = set().union(*(origin for _, origin, _, _ in evidence)) if evidence else set()
         observed_count = sum(observed for _, _, observed, _ in evidence)
         evidence_level = (

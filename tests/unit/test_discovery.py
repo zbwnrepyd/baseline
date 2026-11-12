@@ -353,3 +353,51 @@ def test_evidence_level_requires_reliable_observed_outcome(
     pattern = repo.get_pattern(pid)
     assert pattern.evidence_level == expected
     assert pattern.stats.cases_with_observed_outcomes == (0 if expected == "pattern_only" else 1)
+
+
+def test_unrelated_context_origin_does_not_promote(repo):
+    from baseline.discovery import discover
+
+    for doc in repo.list_documents():
+        doc.origin_group_id = "one-action-origin"
+        repo.update_document(doc)
+    text = "外部观察者提出一种看法"
+    doc = DocumentDTO(
+        id="context-doc",
+        title="背景",
+        raw_text=text,
+        normalized_text=text,
+        content_hash="context-hash",
+        origin_group_id="unrelated-origin",
+    )
+    repo.save_document(doc)
+    claim = ClaimDTO(
+        document_id=doc.id,
+        subject=EntityRef(text="观察者"),
+        predicate="提出",
+        object=EntityRef(text="看法"),
+        modality="opinion",
+        evidence=Evidence(quote=text, start=0, end=len(text)),
+    )
+    context_id = repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim]))[0]
+    case = repo.get_case("c0")
+    case.context_claim_ids = [context_id]
+    repo.save_case(case)
+    pid = discover(repo, Embedder(), Reviewer())[0]
+    pattern = repo.get_pattern(pid)
+    assert pattern.stats.distinct_origin_groups == 1
+    assert pattern.status == "candidate"
+
+
+def test_retracted_action_claims_cannot_support_active_pattern(repo):
+    from baseline.discovery import discover
+
+    pid = discover(repo, Embedder(), Reviewer())[0]
+    assert repo.get_pattern(pid).status == "active"
+    for doc in repo.list_documents():
+        repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[]))
+    assert discover(repo, Embedder(), Reviewer()) == [pid]
+    pattern = repo.get_pattern(pid)
+    assert pattern.status == "candidate"
+    assert pattern.stats.distinct_origin_groups == 0
+    assert len(pattern.case_links) == 4
