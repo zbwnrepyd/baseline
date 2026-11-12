@@ -1,8 +1,47 @@
+import copy
 import json
 
 import httpx
+from pydantic import ValidationError
 
 from baseline.domain.models import ExtractionResult
+
+
+def parse_result(payload, document_id, text, extractor_id, prompt_version):
+    if not isinstance(payload, dict):
+        raise TypeError("model extraction must be a JSON object")
+    payload = copy.deepcopy(payload)
+    if not isinstance(payload.get("claims"), list) or not isinstance(
+        payload.get("case_drafts"), list
+    ):
+        raise TypeError("extraction requires claims and case_drafts arrays")
+    payload.update(
+        document_id=document_id, extractor_id=extractor_id, prompt_version=prompt_version
+    )
+    for claim in payload["claims"]:
+        if not isinstance(claim, dict):
+            raise TypeError("invalid claim")
+        claim["document_id"] = document_id
+        evidence = claim.get("evidence")
+        if isinstance(evidence, dict):
+            quote = evidence.get("quote")
+            start = text.find(quote) if isinstance(quote, str) and quote else -1
+            unique = start >= 0 and text.find(quote, start + 1) == -1
+            evidence["start"] = start if unique else None
+            evidence["end"] = start + len(quote) if unique else None
+    return ExtractionResult.model_validate(payload)
+
+
+def chunks(text: str, size: int):
+    start = 0
+    while start < len(text):
+        end = min(start + size, len(text))
+        if end < len(text):
+            boundary = text.rfind("\n", start, end)
+            if boundary > start:
+                end = boundary + 1
+        yield start, text[start:end]
+        start = end
 
 
 class CompatibleExtractor:
@@ -16,16 +55,22 @@ class CompatibleExtractor:
         api_key: str = "",
         client: httpx.Client | None = None,
         prompt_version: str = "v1",
+        chunk_size: int = 12000,
     ):
         if not base_url or not model:
             raise ValueError("MODEL_BASE_URL and MODEL_NAME are required for live extraction")
+        if chunk_size < 1:
+            raise ValueError("chunk_size must be positive")
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key
         self.client = client
         self.prompt_version = prompt_version
+        self.chunk_size = chunk_size
 
     def extract(self, document_id: str, text: str) -> ExtractionResult:
+        if not text.strip():
+            raise ValueError("document text is empty")
         prompt = (
             "从原文抽取有证据的陈述与行动案例。陈述不是已验证事实。"
             "只输出JSON对象：claims为数组，每项含subject:{text},predicate,object:{text},"
@@ -36,37 +81,63 @@ class CompatibleExtractor:
             "引句必须逐字来自原文；不要将时间先后表述成因果。"
         )
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-        request = {
-            "model": self.model,
-            "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": text}],
-            "response_format": {"type": "json_object"},
-        }
-        if self.client:
-            response = self.client.post(
-                f"{self.base_url}/chat/completions", headers=headers, json=request, timeout=90
-            )
-        else:
-            with httpx.Client(timeout=90) as client:
-                response = client.post(
-                    f"{self.base_url}/chat/completions", headers=headers, json=request
-                )
-        response.raise_for_status()
-        try:
-            payload = json.loads(response.json()["choices"][0]["message"]["content"])
-        except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
-            raise ValueError("model returned an invalid extraction response") from exc
-        if not isinstance(payload, dict):
-            raise TypeError("model extraction must be a JSON object")
-        payload["document_id"] = document_id
-        payload["extractor_id"] = self.model
-        payload["prompt_version"] = self.prompt_version
-        for claim in payload.get("claims", []):
-            claim["document_id"] = document_id
-            evidence = claim.get("evidence", {})
-            quote = evidence.get("quote", "")
-            if isinstance(quote, str) and quote:
-                start = text.find(quote)
-                unique = start >= 0 and text.find(quote, start + 1) == -1
-                evidence["start"] = start if unique else None
-                evidence["end"] = start + len(quote) if unique else None
-        return ExtractionResult.model_validate(payload)
+        claims, drafts, errors, origin = [], [], [], None
+        for index, (offset, chunk) in enumerate(chunks(text, self.chunk_size)):
+            request = {
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": chunk},
+                ],
+                "response_format": {"type": "json_object"},
+            }
+            for attempt in range(2):
+                try:
+                    if self.client:
+                        response = self.client.post(
+                            f"{self.base_url}/chat/completions",
+                            headers=headers,
+                            json=request,
+                            timeout=90,
+                        )
+                    else:
+                        with httpx.Client(timeout=90) as client:
+                            response = client.post(
+                                f"{self.base_url}/chat/completions", headers=headers, json=request
+                            )
+                    response.raise_for_status()
+                except httpx.HTTPError as exc:
+                    errors.append({"segment_index": index, "message": str(exc)})
+                    result = None
+                    break
+                try:
+                    payload = json.loads(response.json()["choices"][0]["message"]["content"])
+                    result = parse_result(
+                        payload, document_id, chunk, self.model, self.prompt_version
+                    )
+                    break
+                except (KeyError, IndexError, TypeError, ValueError, ValidationError) as exc:
+                    if attempt == 1:
+                        errors.append({"segment_index": index, "message": str(exc)})
+                        result = None
+            if result is None:
+                continue
+            origin = origin or result.origin_hint
+            for claim in result.claims:
+                if claim.evidence.start is not None:
+                    claim.evidence.start += offset
+                    claim.evidence.end += offset
+            for draft in result.case_drafts:
+                for ref in draft.claim_refs:
+                    ref.claim_index += len(claims)
+            claims.extend(result.claims)
+            drafts.extend(result.case_drafts)
+        return ExtractionResult(
+            document_id=document_id,
+            extractor_id=self.model,
+            prompt_version=self.prompt_version,
+            origin_hint=origin,
+            claims=claims,
+            case_drafts=drafts,
+            errors=errors,
+        )
