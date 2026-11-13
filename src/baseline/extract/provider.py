@@ -80,7 +80,7 @@ class CompatibleExtractor:
         model: str,
         api_key: str = "",
         client: httpx.Client | None = None,
-        prompt_version: str = "v1",
+        prompt_version: str = "v2",
         chunk_size: int = 12000,
     ):
         if not base_url or not model:
@@ -101,9 +101,14 @@ class CompatibleExtractor:
             "从原文抽取有证据的陈述与行动案例。陈述不是已验证事实。"
             "只输出JSON对象：claims为数组，每项含subject:{text},predicate,object:{text},"
             "evidence:{quote}，可选claim_kind、modality、event_time、qualifiers、"
-            "causal_relation；case_drafts为数组，每项含subject_text、action、"
+            "causal_relation。claim_kind只允许event、metric、statement；"
+            "modality只允许observed、reported、opinion、forecast、hypothesis；"
+            "causal_relation只允许none、asserted、supported_by_comparison。"
+            "qualifiers必须是JSON对象；不确定的可选字段直接省略，不要填null或自造枚举。"
+            "case_drafts为数组，每项含subject_text、action、"
             "pattern_text和claim_refs:[{claim_index,role}]。role为action、context、"
-            "outcome或counter，每个案例至少引用一个action。没有行动时返回空案例数组。"
+            "outcome或counter；claim_index是当前片段claims数组中从0开始的索引，"
+            "必须小于该数组长度；每个案例至少引用一个action。没有行动时返回空案例数组。"
             "引句必须逐字来自原文；不要将时间先后表述成因果。"
         )
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
@@ -146,6 +151,22 @@ class CompatibleExtractor:
                     if attempt == 1:
                         errors.append({"segment_index": index, "message": str(exc)})
                         result = None
+                    else:
+                        details = (
+                            exc.errors(
+                                include_input=False, include_url=False, include_context=False
+                            )
+                            if isinstance(exc, ValidationError)
+                            else [{"type": type(exc).__name__, "message": str(exc)}]
+                        )
+                        request["messages"].append(
+                            {
+                                "role": "user",
+                                "content": "上一轮输出未通过结构校验。请按以下错误和原文重新生成完整JSON，"
+                                "不要添加解释或自造字段值："
+                                + json.dumps(details, ensure_ascii=False),
+                            }
+                        )
             if result is None:
                 continue
             origin = origin or result.origin_hint

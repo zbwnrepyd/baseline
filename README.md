@@ -31,6 +31,12 @@ uv run baseline serve-api
 
 地址和名称只是占位示例；后端读取进程环境变量，不会自动加载 `.env`。选择 Live 后，输入文章会发送至所配置的模型服务。真实模式的模式发现还需要安装可选依赖 `uv sync --extra discovery`，首次使用时嵌入模型可能需要下载。没有配置模型时不会自动伪造真实抽取；演示模式也不能处理任意文章。
 
+如果配置已保存在本机 `.env`，可显式加载后启动：
+
+```bash
+uv run --env-file .env --extra discovery baseline serve-api
+```
+
 ## 命令与接口
 
 - `uv run baseline process --pending --mode live`：处理待处理文档。也可指定 `--document-id`。
@@ -43,7 +49,7 @@ uv run baseline serve-api
 
 ## 当前限制
 
-- 尚未验证真实模型服务或真实文章的端到端抽取质量；模型地址和密钥由使用者配置。
+- 2026-11-13 使用 `deepseek-flash` 和 v2 提示词完成一篇 3,377 字真实样本的隔离测试：一次模型请求得到 64 条 Claim、5 个 Case，64 条引句定位和证据 API 查询全部通过。这验证结构与追溯链路，尚未人工验收语义质量、多样本稳定性、真实模式发现或自动晋级。
 - 演示发现会处理数据库中的全部 Case，而演示向量仅识别内置资料。混有真实 Case 时可能失败且演示资料可能已写入；建议启动演示后端时用 `BASELINE_DB_PATH=data/demo.sqlite3` 指定独立数据库。
 - Web 暂不支持文件或 CSV 上传；CSV 导入仅有 Python 函数。当前检索为字符串匹配，语义检索尚未实现。
 - 案例级合并、拆分目前仅提供 API，尚无前端操作界面；仅支持同主体、草稿证据完整且无既有 Pattern 关联或 Case 反馈的情况。跨主体、已有模式关联、共享证据、重复结构调整等会明确拒绝，不会自动迁移复杂关联。

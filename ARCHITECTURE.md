@@ -22,7 +22,7 @@ flowchart LR
 ## 数据和边界
 
 1. 导入保存原始与规范化文本；按内容去重。可由正文或 URL 进入，CSV 导入目前在 Python 模块中提供。
-2. 抽取器输出带逐字引用的 Claim 和 Case 草稿。引句无法唯一定位时标记待审核；分段错误保留并显式报告。已保存 Claim 的 ID 由存储层分配，避免模型响应覆盖其他文档。
+2. 抽取器输出带逐字引用的 Claim 和 Case 草稿。v2 提示词明确枚举与引用索引约束，重试附带去除输入值的校验信息。引句无法唯一定位时标记待审核；分段错误保留并显式报告。已保存 Claim 的 ID 由存储层分配，避免模型响应覆盖其他文档。
 3. 实体解析和 Case 构建使用已保存的 Claim 与草稿；来源提示只是候选值。只有经确认的 `origin_group_id` 才计入独立信源。
 4. 发现模块通过注入的向量提供者和复核器组合案例、统计独立主体及来源。它分别表达模式存在与效果证据，不以门槛宣称因果或正确率。人工反馈持久化，并在后续发现时重放。
 5. Web 只通过 API 访问数据；CLI 和 MCP 查询使用相同的服务层与存储。MCP 提供只读查询，返回案例及 Claim ID，以便继续获取来源证据。
@@ -40,4 +40,4 @@ flowchart LR
 
 MCP 使用官方 Python SDK 的 stdio 服务及工具注解；工具注解只表达意图，不能替代调用方对风险的判断。参考 [MCP 2026-07-28 规范发布说明](https://blog.modelcontextprotocol.io/posts/2026-07-28/) 和 [MCP 工具注解说明](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/)。本地已验证的具体版本以锁文件和测试结果为准，不宣称实现全部最新协议功能。
 
-当前验证包括 `tests/integration/test_api.py` 的演示链路和反馈重放、`tests/unit/test_mcp_server.py` 的真实 stdio 客户端、`tests/unit/test_store.py` 的证据与存储、`tests/unit/test_discovery.py` 的门槛及约束。真实模型服务、真实数据质量及大规模并发尚未验证。
+当前验证包括 `tests/integration/test_api.py` 的演示链路和反馈重放、`tests/unit/test_mcp_server.py` 的真实 stdio 客户端、`tests/unit/test_store.py` 的证据与存储、`tests/unit/test_discovery.py` 的门槛及约束。真实模型服务的有限验证范围见 `README.md`；真实数据语义质量及大规模并发尚未验收。
