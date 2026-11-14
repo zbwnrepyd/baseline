@@ -42,3 +42,22 @@ test('来源确认按分组去重，界面用文档名称指认同源', () => {
   assert.equal(originLabel(docs[1], docs), '与《首篇采访》同源')
   assert.equal(originLabel(docs[2], docs), '未确认')
 })
+
+test('打开关联对象时保留其他类型的当前对象，同类型替换', async () => {
+  const { selectDetail } = await import('../src/view-model.mjs')
+  const pattern = { kind: 'pattern', id: 'p' }
+  const caseItem = { kind: 'case', id: 'c' }
+  const claim = { kind: 'claim', id: 'q' }
+  assert.deepEqual(selectDetail(selectDetail(selectDetail([], pattern), caseItem), claim), [pattern, caseItem, claim])
+  assert.deepEqual(selectDetail([pattern, caseItem, claim], { kind: 'case', id: 'c2' }), [pattern, { kind: 'case', id: 'c2' }, claim])
+})
+
+test('待重算与有争议状态使用不同的标签', async () => {
+  const { statusLabel } = await import('../src/view-model.mjs')
+  assert.equal(statusLabel('needs_recompute'), '待重新计算')
+  assert.equal(statusLabel('disputed'), '有争议')
+})
+
+test('待重算模式不把旧晋级检查作为当前结果', () => {
+  assert.equal(promotionMissing({ status: 'needs_recompute', promotion_checks: [{ key: 'entities', label: '独立主体', passed: false, current: 1, required: 3 }] }), '待重新计算')
+})

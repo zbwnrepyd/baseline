@@ -1,5 +1,6 @@
 export function formatApiError(detail, fallback) {
   if (typeof detail === 'string') return detail
+  if (detail && typeof detail === 'object' && !Array.isArray(detail) && Array.isArray(detail.errors)) return formatApiError(detail.errors, fallback)
   if (Array.isArray(detail)) {
     const messages = detail.map(item => {
       if (typeof item === 'string') return item

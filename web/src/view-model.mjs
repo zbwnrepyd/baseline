@@ -26,6 +26,7 @@ export function promotionCheckText(check) {
 }
 
 export function promotionMissing(pattern) {
+  if (pattern.status === 'needs_recompute') return '待重新计算'
   if (!pattern.promotion_checks?.length) return '请重新计算，读取晋级条件'
   const missing = pattern.promotion_checks.filter(check => !check.passed)
   if (missing.length) return missing.map(promotionCheckText).join('；')
@@ -47,4 +48,13 @@ export function confirmedOrigins(docs, currentId) {
     }
   }
   return [...groups.values()]
+}
+
+export function selectDetail(routes, route) {
+  const index = routes.findIndex(item => item.kind === route.kind)
+  return index < 0 ? [...routes, route] : routes.map((item, i) => i === index ? route : item)
+}
+
+export function statusLabel(status) {
+  return { needs_recompute: '待重新计算', disputed: '有争议' }[status] ?? status
 }

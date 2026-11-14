@@ -3,3 +3,21 @@
 .qualifiers{display:grid;grid-template-columns:auto 1fr;gap:8px 18px;font-size:13px;margin:0}.qualifiers dt{color:var(--muted)}.qualifiers dd{margin:0;overflow-wrap:anywhere}
 @media(min-width:1200px){main> .table-wrap table th:first-child{width:19%}}@media(max-width:800px){.app-header{padding:0 18px}.header-actions{gap:10px}.connection{display:none}.stage-nav{padding:12px 14px;gap:4px;overflow-x:auto}.stage-nav button{white-space:nowrap;padding:7px 9px}.stage-nav button span{margin-left:6px}.stage-arrow{display:none}main{padding:23px 16px 40px}.page-heading{align-items:start;flex-wrap:wrap;gap:15px}.page-heading h1{font-size:21px}.table-toolbar{gap:10px}.filter input{width:210px}.filter select{max-width:230px}.form-row{grid-template-columns:1fr}.detail-panel{width:100vw}.detail-body{padding:22px 18px 40px}.detail-nav{padding:12px 16px}.detail-body h2{font-size:20px}.inline-form{flex-wrap:wrap}.inline-form label{flex-basis:100%}.inline-form>select{min-width:60%}.settings-body{right:0;width:min(300px,90vw)}th,td{padding:11px 12px}.stage-nav button:first-child{font-size:12px}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+
+/* The list and selected objects remain visible together. Each object scrolls independently. */
+.import-section h2{font-size:14px;font-weight:600}
+.import-section form{margin:10px 0 3px;max-width:none}
+.import-section textarea{min-height:72px;max-height:160px}
+main > .table-wrap{max-height:34vh;overflow:auto}
+.detail-grid{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(300px,1fr);gap:10px;overflow-x:auto;align-items:start;margin-top:18px;padding-bottom:8px}
+.detail-panel{width:auto;height: min(60vh,680px);border:1px solid var(--line);box-shadow:none;min-width:0}
+.detail-nav{padding:10px 14px}.detail-nav strong{font-size:12px;color:var(--muted)}
+.detail-body{padding:16px 18px 24px}.detail-body h2{font-size:17px}.detail-section{padding:16px 0}
+.detail-section .linked-list{margin-top:10px}.original-text{max-height:35vh;overflow:auto}
+.badge.needs_recompute{background:#f5f0df;color:#867038}
+@media(max-width:800px){
+  main > .table-wrap{max-height:30vh}
+  .detail-grid{grid-auto-flow:row;grid-auto-columns:auto;grid-template-columns:1fr;overflow:visible}
+  .detail-panel{width:100%;height: min(55vh,520px)}
+  .detail-body{padding:14px 16px 24px}
+}
