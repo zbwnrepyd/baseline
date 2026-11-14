@@ -15,3 +15,7 @@ test('无分段错误的处理结果通过', () => {
   const result = {errors: [], claim_count: 1}
   assert.equal(ensureProcessSuccess(result), result)
 })
+
+test('处理报告中的分段错误显示具体原因', () => {
+  assert.equal(formatApiError({ document_id: 'd', claim_count: 2, errors: [{ segment_index: 1, message: '超时' }] }, '422'), '第 2 段：超时')
+})
