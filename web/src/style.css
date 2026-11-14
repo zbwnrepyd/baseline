@@ -21,3 +21,11 @@ main > .table-wrap{max-height:34vh;overflow:auto}
   .detail-panel{width:100%;height: min(55vh,520px)}
   .detail-body{padding:14px 16px 24px}
 }
+
+.mode-control{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);white-space:nowrap}
+.demo-section{display:flex;align-items:center;gap:10px}
+.document-claims,.case-links{max-height:250px;overflow:auto}
+.document-claims thead th{position:sticky;top:0;z-index:1}
+.document-claims td:first-child{min-width:120px}
+.document-claims td:last-child{min-width:200px}
+@media(max-width:800px){.app-header{height:auto;min-height:68px;flex-wrap:wrap;padding-top:10px;padding-bottom:10px}.header-actions{flex-wrap:wrap}}

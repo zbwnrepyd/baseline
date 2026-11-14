@@ -61,3 +61,25 @@ test('待重算与有争议状态使用不同的标签', async () => {
 test('待重算模式不把旧晋级检查作为当前结果', () => {
   assert.equal(promotionMissing({ status: 'needs_recompute', promotion_checks: [{ key: 'entities', label: '独立主体', passed: false, current: 1, required: 3 }] }), '待重新计算')
 })
+
+test('对象 URL 可恢复页面、多个已选对象和文档引句定位', async () => {
+  const { detailLocationFromSearch, detailLocationSearch } = await import('../src/view-model.mjs')
+  const location = {
+    page: 'cases',
+    routes: [
+      { kind: 'pattern', id: 'p 1', scrollTop: 0 },
+      { kind: 'case', id: 'c/2', scrollTop: 0 },
+      { kind: 'claim', id: 'q-3', scrollTop: 0 },
+      { kind: 'document', id: 'd-4', claimId: 'q-3', scrollTop: 0 },
+    ],
+  }
+  assert.deepEqual(detailLocationFromSearch(detailLocationSearch(location.page, location.routes)), location)
+  assert.deepEqual(detailLocationFromSearch('?view=documents&document=doc-123'), {
+    page: 'documents', routes: [{ kind: 'document', id: 'doc-123', scrollTop: 0 }],
+  })
+})
+
+test('对象 URL 忽略未知视图与空对象，并默认显示文档', async () => {
+  const { detailLocationFromSearch } = await import('../src/view-model.mjs')
+  assert.deepEqual(detailLocationFromSearch('?view=unknown&case=&document_claim=q'), { page: 'documents', routes: [] })
+})
