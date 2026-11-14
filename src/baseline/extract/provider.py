@@ -80,7 +80,7 @@ class CompatibleExtractor:
         model: str,
         api_key: str = "",
         client: httpx.Client | None = None,
-        prompt_version: str = "v2",
+        prompt_version: str = "v3",
         chunk_size: int = 12000,
     ):
         if not base_url or not model:
@@ -98,18 +98,35 @@ class CompatibleExtractor:
         if not text.strip():
             raise ValueError("document text is empty")
         prompt = (
-            "从原文抽取有证据的陈述与行动案例。陈述不是已验证事实。"
-            "只输出JSON对象：claims为数组，每项含subject:{text},predicate,object:{text},"
+            "从原文抽取有价值、有证据的陈述，覆盖商业行动、指标、主体关系及判断；"
+            "陈述不是已验证事实。先确定行动主体，再抽取Claim并组装Case。"
+            "只输出JSON对象：claims为数组，每项含subject:{text,kind},predicate,"
+            "object:{text,kind},"
             "evidence:{quote}，可选claim_kind、modality、event_time、qualifiers、"
-            "causal_relation。claim_kind只允许event、metric、statement；"
+            "causal_relation。subject和object的text保留原文提及，"
+            "kind只使用company、person、product、unknown；"
+            "代词或简称只有在文内上下文能明确指向同一主体时，才补充resolved_name为明确名称，"
+            '例如subject:{"text":"他们","resolved_name":"甲公司","kind":"company"}；'
+            "无依据不猜主体，"
+            "不把泛称或动作句当作某个具体企业。claim_kind只允许event、metric、statement；"
             "modality只允许observed、reported、opinion、forecast、hypothesis；"
             "causal_relation只允许none、asserted、supported_by_comparison。"
             "qualifiers必须是JSON对象；不确定的可选字段直接省略，不要填null或自造枚举。"
             "case_drafts为数组，每项含subject_text、action、"
-            "pattern_text和claim_refs:[{claim_index,role}]。role为action、context、"
+            "pattern_text和claim_refs:[{claim_index,role}]。"
+            "subject_text必须与其action Claim的归一主体一致：优先使用resolved_name，"
+            "否则使用原文明确的主体text。只有主体明确且发生实际行动才生成Case；"
+            "观点、预测、无明确主体的陈述仍保留为Claim，没有行动时返回空案例数组。"
+            "案例可选time_start、time_end、problem、target、mechanism_text、context、outcome_summary；"
+            "可选字段只在原文证据支持时填写，没有依据就省略，不要求填满。"
+            "action记录实际做法，mechanism_text保留原文机制解释的可能或推测性质，"
+            "outcome_summary的结果只写明确证据，三者分开；不要将时间先后表述成因果。"
+            "pattern_text去除公司、人物和产品专名、具体收入、媒体名，"
+            "保留可比较的动作、对象、条件和可能机制。"
+            "role为action、context、"
             "outcome或counter；claim_index是当前片段claims数组中从0开始的索引，"
-            "必须小于该数组长度；每个案例至少引用一个action。没有行动时返回空案例数组。"
-            "引句必须逐字来自原文；不要将时间先后表述成因果。"
+            "必须小于该数组长度；每个案例至少引用一个action，背景和机制、结果、反例"
+            "分别引用对应context、outcome、counter证据。引句必须逐字来自原文。"
         )
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         claims, drafts, errors, origin = [], [], [], None
