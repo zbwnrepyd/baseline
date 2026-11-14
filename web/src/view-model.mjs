@@ -1,0 +1,50 @@
+export function entityName(ref) {
+  return ref.resolved_name?.trim() || ref.text
+}
+
+export function originalMention(ref) {
+  return entityName(ref) !== ref.text ? ref.text : null
+}
+
+export function caseClaimGroups(item) {
+  return [
+    { role: 'action', label: '行动依据', ids: item.action_claim_ids },
+    { role: 'context', label: '背景依据', ids: item.context_claim_ids },
+    { role: 'outcome', label: '结果依据', ids: item.outcome_claim_ids },
+    { role: 'counter', label: '反面证据', ids: item.counter_claim_ids },
+  ].filter(group => group.ids.length > 0)
+}
+
+export function caseIncludesClaim(item, claimId) {
+  return caseClaimGroups(item).some(group => group.ids.includes(claimId))
+}
+
+export function promotionCheckText(check) {
+  return check.current !== null && check.required !== null
+    ? `${check.label}（${check.current} / ${check.required}）`
+    : check.label
+}
+
+export function promotionMissing(pattern) {
+  if (!pattern.promotion_checks?.length) return '请重新计算，读取晋级条件'
+  const missing = pattern.promotion_checks.filter(check => !check.passed)
+  if (missing.length) return missing.map(promotionCheckText).join('；')
+  return pattern.status === 'active' ? '已满足' : '条件已满足，待重新计算'
+}
+
+export function originLabel(doc, docs) {
+  if (!doc.origin_group_id) return '未确认'
+  if (doc.origin_group_id === doc.id) return '独立来源'
+  const peer = docs.find(item => item.id !== doc.id && item.origin_group_id === doc.origin_group_id)
+  return peer ? `与《${peer.title}》同源` : '已确认来源'
+}
+
+export function confirmedOrigins(docs, currentId) {
+  const groups = new Map()
+  for (const doc of docs) {
+    if (doc.id !== currentId && doc.origin_group_id && !groups.has(doc.origin_group_id)) {
+      groups.set(doc.origin_group_id, { id: doc.origin_group_id, title: doc.title })
+    }
+  }
+  return [...groups.values()]
+}
