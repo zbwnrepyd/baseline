@@ -1,4 +1,4 @@
-import type { Case, Doc, EntityRef, Pattern, PromotionCheck, DetailRoute } from './types'
+import type { Case, Doc, EntityRef, Pattern, PromotionCheck, DetailRoute, Page } from './types'
 
 export function entityName(ref: EntityRef): string
 export function originalMention(ref: EntityRef): string | null
@@ -11,3 +11,6 @@ export function confirmedOrigins(docs: Doc[], currentId: string): { id: string; 
 
 export function selectDetail(routes: DetailRoute[], route: DetailRoute): DetailRoute[]
 export function statusLabel(status: string): string
+
+export function detailLocationFromSearch(search: string): { page: Page; routes: DetailRoute[] }
+export function detailLocationSearch(page: Page, routes: DetailRoute[]): string

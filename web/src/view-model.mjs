@@ -58,3 +58,27 @@ export function selectDetail(routes, route) {
 export function statusLabel(status) {
   return { needs_recompute: '待重新计算', disputed: '有争议' }[status] ?? status
 }
+
+export function detailLocationFromSearch(search) {
+  const params = new URLSearchParams(search)
+  const view = params.get('view')
+  const page = ['documents', 'claims', 'cases', 'patterns'].includes(view) ? view : 'documents'
+  let routes = []
+  for (const [kind, id] of params) {
+    if (['document', 'claim', 'case', 'pattern'].includes(kind) && id) {
+      routes = selectDetail(routes, { kind, id, scrollTop: 0 })
+    }
+  }
+  const documentClaim = params.get('document_claim')
+  if (documentClaim) routes = routes.map(route => route.kind === 'document' ? { ...route, claimId: documentClaim } : route)
+  return { page, routes }
+}
+
+export function detailLocationSearch(page, routes) {
+  const params = new URLSearchParams({ view: page })
+  for (const route of routes) {
+    params.set(route.kind, route.id)
+    if (route.kind === 'document' && route.claimId) params.set('document_claim', route.claimId)
+  }
+  return `?${params.toString()}`
+}
