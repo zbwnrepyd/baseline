@@ -10,6 +10,7 @@ from baseline.domain.models import (
     CaseDTO,
     ClaimDTO,
     DocumentDTO,
+    DocumentProcessingDTO,
     FeedbackDTO,
     PatternDTO,
     StoredCaseDraft,
@@ -75,6 +76,13 @@ def create_app(repository: Repository | None = None) -> FastAPI:
     @app.get("/api/claims", response_model=list[ClaimDTO])
     def list_claims(document_id: str | None = None) -> list[ClaimDTO]:
         return service.list_claims(document_id)
+
+    @app.get("/api/documents/{document_id}/processing", response_model=DocumentProcessingDTO)
+    def get_document_processing(document_id: str) -> DocumentProcessingDTO:
+        try:
+            return service.get_document_processing(document_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/cases", response_model=list[CaseDTO])
     def search_cases(

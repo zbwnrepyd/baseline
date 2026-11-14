@@ -1,4 +1,4 @@
-from baseline.domain.models import CaseDTO, ClaimDTO, DocumentDTO, PatternDTO
+from baseline.domain.models import CaseDTO, ClaimDTO, DocumentDTO, DocumentProcessingDTO, PatternDTO
 from baseline.domain.ports import Repository
 
 
@@ -17,6 +17,21 @@ class QueryService:
 
     def list_claims(self, document_id: str | None = None) -> list[ClaimDTO]:
         return self.repository.list_claims(document_id)
+
+    def get_document_processing(self, document_id: str) -> DocumentProcessingDTO:
+        from baseline.cases import unbuilt_cases
+
+        self.get_document(document_id)
+        drafts = self.repository.list_case_drafts(document_id)
+        issues = unbuilt_cases(self.repository, document_id)
+        unbuilt_ids = {issue.draft_id for issue in issues}
+        case_ids = sorted({draft.case_id for draft in drafts
+                           if draft.case_id and draft.draft.id not in unbuilt_ids})
+        return DocumentProcessingDTO(
+            document_id=document_id, claim_count=len(self.repository.list_claims(document_id)),
+            case_draft_count=len(drafts), case_count=len(case_ids), case_ids=case_ids,
+            unbuilt_cases=issues,
+        )
 
     def get_case(self, case_id: str) -> CaseDTO:
         case = self.repository.get_case(case_id)

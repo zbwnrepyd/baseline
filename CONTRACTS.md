@@ -1,5 +1,14 @@
 # Baseline — 数据契约与接口（Contract Freeze v1）
 
+## 2026-11-15 核心链路增量
+
+- `EntityRef.resolved_name: str | None = None` 保存根据文内上下文解析的主体名称；`text` 和 evidence.quote 保留原文提及。代词不注册为全局别名。
+- `GET /api/documents/{document_id}/processing` 返回 `DocumentProcessingDTO`：`document_id`、`claim_count`、`case_draft_count`、`case_count`、`case_ids`、`unbuilt_cases`。每项未形成 Case 的记录含 `draft_id`、`subject_text`、`action`、`claim_ids`、`reason`；由现有草稿及当前证据计算，不新增任务表。`POST /api/process` 也返回这些字段及既有 mode/errors。
+- `PatternDTO.promotion_checks` 默认空数组；每项 `PromotionCheck` 为 `key`、`label`、`passed`、`current: int | None`、`required: int | None`。发现时保存实际机制复核、行动证据、独立主体、独立来源四项结果，界面不从状态猜测未晋级原因。
+- 来源确认沿用 `POST /api/feedback` 的 `set_origin_group`。主体修正沿用 `correct_claim`，changes.subject 可保留 text 并设置 resolved_name、entity_id=null；服务在保存反馈后重放、解析并组装相关文档，无需重新调用模型。
+- Web 主导航为 Document、Claim、Case、Pattern/Baseline 四阶段；人工修正放回对应对象详情。此决定覆盖旧计划的六页面布局。
+- `Repository.list_case_drafts(document_id, include_inactive=False)` 可读取历史绑定；重抽组装结束后，将已无任何当前草稿关联的旧 Case 标为 superseded，按 ID 保留证据反查，避免混入当前列表。
+
 > 本文同时包含工程约束和目标契约；当前可运行能力与限制见 `README.md`，现有 DTO/Protocol 见 `src/baseline/domain/`；目标与实现不一致时应明确记录并修复契约缺口。
 >
 > 这是并行开发的共享协议。主 Agent 在第一波开发时创建 Pydantic 类型与存储迁移，其他 Agent 严格使用这些契约；发现不适配时提一个最小更改请求，由集成 Agent 统一处理。本文件不是要求机械创建每个示例中的所有可选字段。

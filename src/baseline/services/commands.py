@@ -107,6 +107,19 @@ class CommandService:
             self.invalidate_patterns(affected)
         else:
             self.invalidate_patterns()
+        if feedback.target_type == "claim":
+            from baseline.cases import build_for_document
+            from baseline.resolve import resolve_document
+            from baseline.review import replay_upstream_feedback
+
+            claim = self.repository.get_claim(feedback.target_id)
+            replay_upstream_feedback(self.repository)
+            resolve_document(self.repository, claim.document_id)
+            build_for_document(self.repository, claim.document_id)
+        elif feedback.operation == "set_origin_group":
+            from baseline.cases import build_for_document
+
+            build_for_document(self.repository, feedback.target_id)
 
     def process(self, document_id: str, mode: str) -> dict:
         from baseline.cases import build_for_document
@@ -128,14 +141,15 @@ class CommandService:
             raise LookupError(f"document not found: {document_id}")
         self.invalidate_patterns()
         result = extract_document(self.repository, document_id, extractor)
-        resolve_document(self.repository, document_id)
         replay_upstream_feedback(self.repository)
-        case_ids = build_for_document(self.repository, document_id)
+        resolve_document(self.repository, document_id)
+        build_for_document(self.repository, document_id)
+        from baseline.services.query import QueryService
+
+        report = QueryService(self.repository).get_document_processing(document_id)
         return {
-            "document_id": document_id,
+            **report.model_dump(),
             "mode": mode,
-            "claim_count": len(result.claims),
-            "case_count": len(case_ids),
             "errors": [error.model_dump() for error in result.errors],
         }
 

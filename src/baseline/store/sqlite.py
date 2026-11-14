@@ -204,6 +204,7 @@ class SQLiteRepository:
                     (claim.id, result.document_id, claim.model_dump_json()),
                 )
             matched_controlled = set()
+            prior_by_id = {stored.draft.id: stored for stored in prior_drafts}
             for draft in result.case_drafts:
                 action_ids = {claim_ids[ref.claim_index] for ref in draft.claim_refs if ref.role == "action"}
                 matches = [old for old in controlled_drafts
@@ -219,7 +220,8 @@ class SQLiteRepository:
                 stored = StoredCaseDraft(
                     document_id=result.document_id,
                     draft=draft,
-                    case_id=matches[0].case_id if matches else None,
+                    case_id=(matches[0].case_id if matches else
+                             prior_by_id[draft.id].case_id if draft.id in prior_by_id else None),
                     claim_refs=[
                         StoredClaimRef(claim_id=claim_ids[ref.claim_index], role=ref.role)
                         for ref in draft.claim_refs
@@ -259,11 +261,13 @@ class SQLiteRepository:
                 rows = db.execute("SELECT payload FROM claims WHERE active = 1 ORDER BY rowid").fetchall()
         return [ClaimDTO.model_validate_json(row["payload"]) for row in rows]
 
-    def list_case_drafts(self, document_id: str) -> list[StoredCaseDraft]:
+    def list_case_drafts(
+        self, document_id: str, *, include_inactive: bool = False
+    ) -> list[StoredCaseDraft]:
         with self._session() as db:
             rows = db.execute(
-                "SELECT payload FROM case_drafts WHERE document_id = ? AND active = 1 ORDER BY rowid",
-                (document_id,),
+                "SELECT payload FROM case_drafts WHERE document_id = ? AND (? OR active = 1) ORDER BY rowid",
+                (document_id, include_inactive),
             ).fetchall()
         return [StoredCaseDraft.model_validate_json(row["payload"]) for row in rows]
 

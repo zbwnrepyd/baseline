@@ -5,7 +5,15 @@ import unicodedata
 from datetime import date
 from difflib import SequenceMatcher
 
-from baseline.domain.models import CaseDTO
+from baseline.domain.models import (
+    CaseBuildIssue,
+    CaseDTO,
+    ClaimDTO,
+    DocumentDTO,
+    EntityAliasDTO,
+    EntityDTO,
+    StoredCaseDraft,
+)
 from baseline.domain.ports import Repository
 
 
@@ -52,6 +60,122 @@ def _refresh_origins(repo: Repository, case: CaseDTO) -> None:
     case.source_origin_ids = sorted(origins)
 
 
+def _subject_overrides(repo: Repository, document_id: str) -> set[str]:
+    active = repo.list_claims(document_id)
+    result = set()
+    for item in repo.list_feedback():
+        if item.target_type != "claim" or not (
+            (item.operation == "correct_claim" and "subject" in item.payload.get("changes", {}))
+            or (item.operation == "link_entity"
+                and item.payload.get("role", item.payload.get("field", "subject")) == "subject")
+        ):
+            continue
+        if any(claim.id == item.target_id for claim in active):
+            result.add(item.target_id)
+            continue
+        old = repo.get_claim(item.target_id)
+        if old is None or old.document_id != document_id:
+            continue
+        anchors = (item.payload.get("_claim_anchor"), old.feedback_anchor())
+        matches = [claim for claim in active if claim.feedback_anchor() in anchors]
+        if len(matches) == 1:
+            result.add(matches[0].id)
+    return result
+
+
+def _shares_action_evidence(repo: Repository, case: CaseDTO, actions: list[ClaimDTO]) -> bool:
+    return any(old.feedback_anchor() == claim.feedback_anchor()
+               for claim_id in case.action_claim_ids if (old := repo.get_claim(claim_id)) is not None
+               for claim in actions)
+
+
+def _draft_actions(
+    repo: Repository,
+    document: DocumentDTO,
+    stored: StoredCaseDraft,
+    entities: dict[str, EntityDTO],
+    aliases: list[EntityAliasDTO],
+    subject_overrides: set[str],
+) -> tuple[list[ClaimDTO], str | None]:
+    actions = []
+    reasons = []
+    subject = _key(stored.draft.subject_text)
+    for ref in stored.claim_refs:
+        if ref.role != "action":
+            continue
+        claim = repo.get_claim(ref.claim_id)
+        if claim is None or claim.document_id != document.id:
+            reasons.append("行动陈述不存在或不属于本文。")
+            continue
+        if not claim.subject.entity_id:
+            reasons.append(f"行动主体“{claim.subject.text}”尚未解析，请修正主体。")
+            continue
+        if claim.review_state != "auto":
+            reasons.append("行动陈述待修正，请检查主体和原文引句。")
+            continue
+        entity = entities.get(claim.subject.entity_id)
+        names = {claim.subject.text, claim.subject.resolved_name}
+        if entity:
+            names.add(entity.name)
+        matches = subject in {_key(name) for name in names if name}
+        matches |= any(alias.entity_id == claim.subject.entity_id
+                       and alias.normalized_alias == subject for alias in aliases)
+        if not matches and claim.id not in subject_overrides:
+            reasons.append(
+                f"行动主体“{claim.subject.resolved_name or claim.subject.text}”"
+                f"与草稿主体“{stored.draft.subject_text}”不匹配。"
+            )
+            continue
+        evidence = claim.evidence
+        if (evidence.start is None or evidence.end is None
+                or document.normalized_text[evidence.start:evidence.end] != evidence.quote):
+            reasons.append("行动引句无法与原文匹配。")
+            continue
+        actions.append(claim)
+    if len({claim.subject.entity_id for claim in actions}) > 1:
+        return [], "行动证据指向多个主体，请修正主体。"
+    if not actions:
+        return [], "；".join(dict.fromkeys(reasons)) or "缺少可用的行动陈述。"
+    return actions, None
+
+
+def unbuilt_cases(repo: Repository, document_id: str) -> list[CaseBuildIssue]:
+    document = repo.get_document(document_id)
+    if document is None:
+        raise LookupError(f"document not found: {document_id}")
+    entities = {entity.id: entity for entity in repo.list_entities()}
+    aliases = repo.list_entity_aliases()
+    subject_overrides = _subject_overrides(repo, document_id)
+    issues = []
+    for stored in repo.list_case_drafts(document_id):
+        actions, reason = _draft_actions(repo, document, stored, entities, aliases, subject_overrides)
+        if actions and stored.case_id and repo.get_case(stored.case_id):
+            continue
+        issues.append(CaseBuildIssue(
+            draft_id=stored.draft.id, subject_text=stored.draft.subject_text,
+            action=stored.draft.action,
+            claim_ids=[ref.claim_id for ref in stored.claim_refs if ref.role == "action"],
+            reason=reason or "尚未组装为 Case，请重新处理本文。",
+        ))
+    return issues
+
+
+def retire_unbound_cases(
+    repo: Repository, document_id: str, *, invalid_draft_ids: set[str] | None = None
+) -> None:
+    historical = {draft.case_id for draft in repo.list_case_drafts(document_id, include_inactive=True)
+                  if draft.case_id}
+    invalid = invalid_draft_ids or set()
+    current = {draft.case_id for doc in repo.list_documents()
+               for draft in repo.list_case_drafts(doc.id)
+               if draft.case_id and draft.draft.id not in invalid}
+    for case_id in historical - current:
+        case = repo.get_case(case_id)
+        if case is not None and case.status == "active":
+            case.status = "superseded"
+            repo.save_case(case)
+
+
 def build_for_document(repo: Repository, document_id: str) -> list[str]:
     document = repo.get_document(document_id)
     if document is None:
@@ -60,26 +184,20 @@ def build_for_document(repo: Repository, document_id: str) -> list[str]:
     entities = {entity.id: entity for entity in repo.list_entities()}
     aliases = repo.list_entity_aliases()
     feedback = repo.list_feedback()
+    subject_overrides = _subject_overrides(repo, document_id)
     protected = {case_id for f in feedback if f.target_type == "case"
                  and f.operation in ("merge_cases", "split_case")
                  for case_id in f.payload.get("_case_ids", [f.target_id])}
     result = []
+    invalid_draft_ids = set()
     drafts = repo.list_case_drafts(document_id)
     for stored in drafts:
         draft = stored.draft
         refs = [(ref, repo.get_claim(ref.claim_id)) for ref in stored.claim_refs]
-        actions = [claim for ref, claim in refs if ref.role == "action" and claim is not None
-                   and claim.document_id == document_id and claim.review_state == "auto"
-                   and claim.subject.entity_id
-                   and (_key(claim.subject.text) == _key(draft.subject_text)
-                        or any(alias.entity_id == claim.subject.entity_id
-                               and alias.normalized_alias == _key(draft.subject_text)
-                               for alias in aliases))
-                   and claim.evidence.start is not None and claim.evidence.end is not None
-                   and document.normalized_text[claim.evidence.start:claim.evidence.end]
-                   == claim.evidence.quote]
+        actions, reason = _draft_actions(repo, document, stored, entities, aliases, subject_overrides)
         entity_ids = {claim.subject.entity_id for claim in actions}
-        if len(entity_ids) != 1:
+        if reason:
+            invalid_draft_ids.add(draft.id)
             continue
         entity_id = next(iter(entity_ids))
         old = repo.get_case(stored.case_id) if stored.case_id else None
@@ -112,13 +230,19 @@ def build_for_document(repo: Repository, document_id: str) -> list[str]:
                         and _similar(case.pattern_text, draft.pattern_text)
                         and (_compatible_time(case, draft.time_start, draft.time_end)
                              or (not case.time_start and not draft.time_start
-                                 and any(claim.id in case.action_claim_ids for claim in actions)))), None)
+                                 and _shares_action_evidence(repo, case, actions)))), None)
         case = old or CaseDTO(primary_entity_id=entity_id,
                               subject_name=entities[entity_id].name if entity_id in entities else draft.subject_text,
                               time_start=draft.time_start, time_end=draft.time_end,
                               problem=draft.problem, action=draft.action, target=draft.target,
                               mechanism_text=draft.mechanism_text, context=draft.context,
                               outcome_summary=draft.outcome_summary, pattern_text=draft.pattern_text)
+        case.status = "active"
+        case.superseded_by = None
+        for field in ("time_start", "time_end", "problem", "target", "mechanism_text", "context",
+                      "outcome_summary", "pattern_text"):
+            if not getattr(case, field) and getattr(draft, field):
+                setattr(case, field, getattr(draft, field))
         for ref, claim in refs:
             if claim is None or claim.document_id != document_id or claim.review_state != "auto":
                 continue
@@ -133,4 +257,5 @@ def build_for_document(repo: Repository, document_id: str) -> list[str]:
             cases.append(case)
         if case.id not in result:
             result.append(case.id)
+    retire_unbound_cases(repo, document_id, invalid_draft_ids=invalid_draft_ids)
     return result

@@ -129,3 +129,84 @@ def test_case_drafts_can_be_inspected_for_manual_split(tmp_path):
     assert drafts.json()[0]["case_id"] == case["id"]
     assert drafts.json()[0]["draft"]["id"]
     assert client.get("/api/cases/missing/drafts").status_code == 404
+
+
+def test_document_processing_explains_unbuilt_case_and_subject_feedback_rebuilds_it(tmp_path):
+    from baseline.api.server import create_app
+    from baseline.cases import build_for_document
+    from baseline.domain.models import CaseDraft, ClaimRef
+    from baseline.resolve import resolve_document
+
+    repo = SQLiteRepository(tmp_path / "subject.sqlite3")
+    text = "甲公司有一个团队。他们推出免费工具。"
+    doc = repo.save_document(DocumentDTO(title="主体指代", raw_text=text, normalized_text=text,
+                                         content_hash="pronoun"))
+    quote = "他们推出免费工具。"
+    start = text.index(quote)
+    claim = ClaimDTO(document_id=doc.id, subject=EntityRef(text="他们"), predicate="推出",
+                     object=EntityRef(text="免费工具"),
+                     evidence=Evidence(quote=quote, start=start, end=start + len(quote)))
+    draft = CaseDraft(subject_text="甲公司", action="推出免费工具", pattern_text="免费工具获客",
+                      claim_refs=[ClaimRef(claim_index=0, role="action")])
+    claim_id = repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim],
+                                                     case_drafts=[draft]))[0]
+    resolve_document(repo, doc.id)
+    assert build_for_document(repo, doc.id) == []
+    client = TestClient(create_app(repository=repo))
+    report = client.get(f"/api/documents/{doc.id}/processing")
+    assert report.status_code == 200
+    assert report.json()["case_draft_count"] == 1
+    assert report.json()["case_count"] == 0
+    issue = report.json()["unbuilt_cases"][0]
+    assert issue["draft_id"] == draft.id
+    assert issue["claim_ids"] == [claim_id]
+    assert "主体" in issue["reason"]
+    response = client.post("/api/feedback", json={
+        "target_type": "claim", "target_id": claim_id, "operation": "correct_claim",
+        "payload": {"changes": {"subject": {"text": "他们", "resolved_name": "甲公司"},
+                                  "review_state": "auto"}},
+    })
+    assert response.status_code == 200, response.text
+    updated = client.get(f"/api/documents/{doc.id}/processing").json()
+    assert updated["case_count"] == 1
+    assert updated["unbuilt_cases"] == []
+    case = client.get(f"/api/cases/{updated['case_ids'][0]}").json()
+    assert case["subject_name"] == "甲公司"
+    saved = repo.get_claim(claim_id)
+    assert saved.subject.text == "他们"
+    assert saved.subject.resolved_name == "甲公司"
+    assert client.get(f"/api/evidence/{claim_id}").json()["quote"] == quote
+    # Re-extraction keeps the original mention and replays the human decision.
+    from baseline.review import replay_upstream_feedback
+    repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim],
+                                          case_drafts=[draft.model_copy(update={"id": "new-draft"})]))
+    replay_upstream_feedback(repo)
+    resolve_document(repo, doc.id)
+    assert build_for_document(repo, doc.id) == updated["case_ids"]
+    assert client.get("/api/documents/missing/processing").status_code == 404
+
+
+def test_web_source_confirmation_can_promote_a_candidate(tmp_path):
+    from baseline.api.server import create_app
+
+    repo = SQLiteRepository(tmp_path / "sources.sqlite3")
+    client = TestClient(create_app(repository=repo))
+    assert client.post("/api/demo").status_code == 200
+    docs = repo.list_documents()
+    for doc in docs:
+        doc.origin_group_id = None
+        repo.update_document(doc)
+    assert client.post("/api/discover", json={"mode": "fixture"}).status_code == 200
+    assert not any(p["status"] == "active" for p in client.get("/api/patterns").json())
+    for index, doc in enumerate(docs):
+        response = client.post("/api/feedback", json={
+            "target_type": "document", "target_id": doc.id, "operation": "set_origin_group",
+            "payload": {"origin_group_id": f"confirmed-{index % 2}"},
+        })
+        assert response.status_code == 200
+    assert client.post("/api/discover", json={"mode": "fixture"}).status_code == 200
+    pattern = next(p for p in client.get("/api/patterns").json() if p["status"] == "active")
+    assert all(origin.startswith("confirmed-") for case in repo.list_cases()
+               for origin in case.source_origin_ids)
+    assert all(check["passed"] for check in pattern["promotion_checks"])
+    assert pattern["stats"]["distinct_origin_groups"] == 2

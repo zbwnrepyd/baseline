@@ -73,6 +73,25 @@ def test_promotion_and_stable_id(repo):
     assert discover(repo, Embedder(), Reviewer()) == ids
 
 
+def test_promotion_checks_explain_actual_custom_thresholds_and_reviewer_result(repo):
+    from baseline.discovery import ReviewResult, discover
+
+    class RejectingReviewer:
+        def review(self, cases):
+            return ReviewResult(name="候选", summary="候选", mechanism="不一致", accepted=False)
+
+    pid = discover(repo, Embedder(), RejectingReviewer(), min_entities=5, min_origins=3)[0]
+    pattern = repo.get_pattern(pid)
+    checks = {item.key: item for item in pattern.promotion_checks}
+    assert not checks["mechanism"].passed
+    assert checks["evidence"].passed
+    assert (checks["entities"].current, checks["entities"].required) == (4, 5)
+    assert not checks["entities"].passed
+    assert (checks["origins"].current, checks["origins"].required) == (2, 3)
+    assert not checks["origins"].passed
+    assert pattern.status == "candidate"
+
+
 def test_feedback_replayed_before_promotion(repo):
     from baseline.discovery import discover
     from baseline.review import apply_feedback

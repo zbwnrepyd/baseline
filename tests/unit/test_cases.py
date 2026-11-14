@@ -177,3 +177,120 @@ def test_entity_correction_survives_reextraction(tmp_path):
     assert build_for_document(repo, doc.id) == [case_id]
     assert repo.get_case(case_id).primary_entity_id == target.id
     assert repo.get_case(case_id).action_claim_ids == [claim_id]
+
+
+def test_case_uses_resolved_subject_while_preserving_pronoun_evidence(tmp_path):
+    from baseline.cases import build_for_document
+    from baseline.resolve import resolve_document
+
+    repo = SQLiteRepository(tmp_path / "db")
+    doc, draft, claim = prepare(repo, "one", None, quote="他们推出免费工具。")
+    claim.subject = EntityRef.model_validate({"text": "他们", "resolved_name": "甲公司"})
+    repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim], case_drafts=[draft]))
+    resolve_document(repo, doc.id)
+    case_id = build_for_document(repo, doc.id)[0]
+    case = repo.get_case(case_id)
+    assert case.subject_name == "甲公司"
+    assert repo.get_claim(case.action_claim_ids[0]).subject.text == "他们"
+    assert repo.get_claim(case.action_claim_ids[0]).evidence.quote == "他们推出免费工具。"
+
+
+def test_reextraction_fills_missing_case_fields_without_changing_case_id(tmp_path):
+    from baseline.cases import build_for_document
+    from baseline.resolve import resolve_document
+
+    repo = SQLiteRepository(tmp_path / "db")
+    doc, draft, claim = prepare(repo, "one", "2026-01")
+    resolve_document(repo, doc.id)
+    before = build_for_document(repo, doc.id)
+    draft.context = "早期软件团队"
+    draft.target = "开发者"
+    draft.mechanism_text = "工具使用者可能成为产品用户"
+    repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim], case_drafts=[draft]))
+    resolve_document(repo, doc.id)
+    assert build_for_document(repo, doc.id) == before
+    case = repo.get_case(before[0])
+    assert case.context == draft.context
+    assert case.target == draft.target
+    assert case.mechanism_text == draft.mechanism_text
+
+
+def test_subject_feedback_updates_a_built_case_and_survives_reextraction(tmp_path):
+    from baseline.cases import build_for_document
+    from baseline.domain.models import FeedbackDTO
+    from baseline.resolve import resolve_document
+    from baseline.review import replay_upstream_feedback
+    from baseline.services.commands import CommandService
+
+    repo = SQLiteRepository(tmp_path / "db")
+    doc, draft, claim = prepare(repo, "one", None, quote="他们推出免费工具。")
+    claim.subject = EntityRef(text="他们", resolved_name="甲公司")
+    repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim], case_drafts=[draft]))
+    resolve_document(repo, doc.id)
+    case_id = build_for_document(repo, doc.id)[0]
+    claim_id = repo.list_claims(doc.id)[0].id
+    CommandService(repo).record_feedback(FeedbackDTO(
+        target_type="claim", target_id=claim_id, operation="correct_claim",
+        payload={"changes": {"subject": {"text": "他们", "resolved_name": "乙公司"}}},
+    ))
+    assert repo.get_case(case_id).subject_name == "乙公司"
+    claim.predicate = "发布"
+    repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim],
+                                          case_drafts=[draft.model_copy(update={"id": "new"})]))
+    replay_upstream_feedback(repo)
+    resolve_document(repo, doc.id)
+    assert build_for_document(repo, doc.id) == [case_id]
+    assert repo.get_case(case_id).subject_name == "乙公司"
+
+
+def test_reextraction_retires_cases_without_any_current_draft(tmp_path):
+    from baseline.cases import build_for_document
+    from baseline.resolve import resolve_document
+
+    repo = SQLiteRepository(tmp_path / "db")
+    text = "甲公司推出免费工具。甲公司上线付费服务。"
+    doc, draft, claim = prepare(repo, "one", None, quote=text)
+    other, _, _ = prepare(repo, "other", None)
+    for item in (doc, other):
+        resolve_document(repo, item.id)
+    old_id = build_for_document(repo, doc.id)[0]
+    other_id = build_for_document(repo, other.id)[0]
+    quote = "甲公司上线付费服务。"
+    claim.predicate = "上线"
+    claim.object.text = "付费服务"
+    claim.evidence = Evidence(quote=quote, start=text.index(quote), end=len(text))
+    draft = draft.model_copy(update={"id": "replacement", "action": "上线付费服务",
+                                     "pattern_text": "上线付费服务"})
+    repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim], case_drafts=[draft]))
+    resolve_document(repo, doc.id)
+    new_id = build_for_document(repo, doc.id)[0]
+    assert new_id != old_id
+    assert {case.id for case in repo.list_cases()} == {new_id, other_id}
+    assert repo.get_case(old_id).status == "superseded"
+
+
+def test_same_draft_id_retains_case_history_when_subject_needs_correction(tmp_path):
+    from baseline.cases import build_for_document
+    from baseline.domain.models import FeedbackDTO
+    from baseline.resolve import resolve_document
+    from baseline.services.commands import CommandService
+
+    repo = SQLiteRepository(tmp_path / "db")
+    doc, draft, claim = prepare(repo, "one", None, quote="他们推出免费工具。")
+    claim.subject = EntityRef(text="他们", resolved_name="甲公司")
+    repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim], case_drafts=[draft]))
+    resolve_document(repo, doc.id)
+    case_id = build_for_document(repo, doc.id)[0]
+    claim.subject = EntityRef(text="他们")
+    repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim], case_drafts=[draft]))
+    resolve_document(repo, doc.id)
+    assert build_for_document(repo, doc.id) == []
+    assert repo.list_cases() == []
+    assert repo.get_case(case_id).status == "superseded"
+    current = repo.list_claims(doc.id)[0]
+    CommandService(repo).record_feedback(FeedbackDTO(
+        target_type="claim", target_id=current.id, operation="correct_claim",
+        payload={"changes": {"subject": {"text": "他们", "resolved_name": "甲公司"},
+                              "review_state": "auto"}},
+    ))
+    assert [case.id for case in repo.list_cases()] == [case_id]

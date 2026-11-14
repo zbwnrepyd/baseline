@@ -49,6 +49,7 @@ class EntityRef(BaseModel):
     entity_id: str | None = None
     text: str
     kind: str = "unknown"
+    resolved_name: str | None = None
 
 
 class Evidence(BaseModel):
@@ -85,6 +86,15 @@ class ClaimDTO(BaseModel):
             self.review_state = "needs_review"
         return self
 
+    def feedback_anchor(self) -> dict[str, Any]:
+        return {
+            "document_id": self.document_id,
+            "quote": self.evidence.quote,
+            "subject": self.subject.text,
+            "object": self.object.text,
+            "event_time": self.event_time,
+        }
+
 
 class ClaimRef(BaseModel):
     claim_index: int = Field(ge=0)
@@ -116,6 +126,23 @@ class StoredCaseDraft(BaseModel):
     draft: CaseDraft
     claim_refs: list[StoredClaimRef]
     case_id: str | None = None
+
+
+class CaseBuildIssue(BaseModel):
+    draft_id: str
+    subject_text: str
+    action: str
+    claim_ids: list[str] = Field(default_factory=list)
+    reason: str
+
+
+class DocumentProcessingDTO(BaseModel):
+    document_id: str
+    claim_count: int
+    case_draft_count: int
+    case_count: int
+    case_ids: list[str] = Field(default_factory=list)
+    unbuilt_cases: list[CaseBuildIssue] = Field(default_factory=list)
 
 
 class ExtractionError(BaseModel):
@@ -182,6 +209,14 @@ class PatternStats(BaseModel):
     cases_without_outcomes: int = 0
 
 
+class PromotionCheck(BaseModel):
+    key: str
+    label: str
+    passed: bool
+    current: int | None = None
+    required: int | None = None
+
+
 class PatternDTO(BaseModel):
     id: str = Field(default_factory=new_id)
     name: str
@@ -195,6 +230,7 @@ class PatternDTO(BaseModel):
     ] = "pattern_only"
     case_links: list[PatternCaseLink] = Field(default_factory=list)
     stats: PatternStats = Field(default_factory=PatternStats)
+    promotion_checks: list[PromotionCheck] = Field(default_factory=list)
     version: int = 1
     superseded_by: str | None = None
 

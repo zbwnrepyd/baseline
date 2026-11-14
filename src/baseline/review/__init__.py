@@ -119,13 +119,7 @@ def replay_upstream_feedback(repo: Repository) -> None:
 
 
 def _claim_anchor(claim: ClaimDTO) -> dict:
-    return {
-        "document_id": claim.document_id,
-        "quote": claim.evidence.quote,
-        "subject": claim.subject.text,
-        "object": claim.object.text,
-        "event_time": claim.event_time,
-    }
+    return claim.feedback_anchor()
 
 
 def apply_feedback(repo: Repository, feedback: FeedbackDTO) -> None:

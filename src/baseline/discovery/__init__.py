@@ -5,7 +5,13 @@ from math import sqrt
 from typing import Protocol
 from uuid import NAMESPACE_URL, uuid5
 
-from baseline.domain.models import CaseDTO, PatternCaseLink, PatternDTO, PatternStats
+from baseline.domain.models import (
+    CaseDTO,
+    PatternCaseLink,
+    PatternDTO,
+    PatternStats,
+    PromotionCheck,
+)
 from baseline.domain.ports import Embedder, Repository
 
 
@@ -259,13 +265,17 @@ def discover(
             cases_with_observed_outcomes=observed_count,
             cases_without_outcomes=len(valid_members) - observed_count,
         )
-        active = (
-            review.accepted
-            and bool(members)
-            and all(ok for ok, _, _, _ in evidence)
-            and stats.distinct_primary_entities >= min_entities
-            and len(origins) >= min_origins
-        )
+        checks = [
+            PromotionCheck(key="mechanism", label="案例采用同一种做法", passed=review.accepted),
+            PromotionCheck(key="evidence", label="每个成员都有可用的行动证据",
+                           passed=bool(members) and all(ok for ok, _, _, _ in evidence)),
+            PromotionCheck(key="entities", label="独立主体",
+                           passed=stats.distinct_primary_entities >= min_entities,
+                           current=stats.distinct_primary_entities, required=min_entities),
+            PromotionCheck(key="origins", label="独立来源", passed=len(origins) >= min_origins,
+                           current=len(origins), required=min_origins),
+        ]
+        active = all(check.passed for check in checks)
         pattern = PatternDTO(
             id=pid,
             name=name,
@@ -277,6 +287,7 @@ def discover(
             evidence_level=evidence_level,
             case_links=list(links.values()),
             stats=stats,
+            promotion_checks=checks,
             version=prior.version if prior else 1,
         )
         if prior and pattern.model_dump(exclude={"version"}) != prior.model_dump(
