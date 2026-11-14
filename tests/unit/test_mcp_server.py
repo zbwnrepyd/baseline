@@ -4,7 +4,14 @@ import anyio
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
-from baseline.domain.models import CaseDTO, Evidence, PatternCaseLink, PatternDTO
+from baseline.domain.models import (
+    CaseDTO,
+    ClaimDTO,
+    EntityRef,
+    Evidence,
+    PatternCaseLink,
+    PatternDTO,
+)
 
 
 class QueryFixture:
@@ -52,10 +59,60 @@ class QueryFixture:
             raise ValueError(f"Claim not found: {claim_id}")
         return {
             "claim_id": claim_id,
+            "claim": ClaimDTO(
+                id=claim_id,
+                document_id="document-1",
+                subject=EntityRef(text="他们"),
+                predicate="推出",
+                object=EntityRef(text="免费工具"),
+                evidence=Evidence(quote="推出免费工具", start=0, end=6),
+            ).model_dump(mode="json"),
             "document_id": "document-1",
+            "title": "示例",
             "source_url": "https://example.org/article",
-            "evidence": Evidence(quote="推出免费工具", start=0, end=6),
+            "source_kind": "unknown",
+            "source_reliability": None,
+            "published_at": None,
+            "quote": "推出免费工具",
+            "start": 0,
+            "end": 6,
+            "context": "推出免费工具",
+            "review_state": "auto",
         }
+
+
+def test_tool_schemas_describe_results_and_partial_errors():
+    from baseline.mcp_server import create_server
+    from baseline.services.commands import CommandService
+
+    server = create_server(QueryFixture(), CommandService(None))
+    tools = {tool.name: tool for tool in anyio.run(server.list_tools)}
+    expected = {
+        "search_baselines": {"results"},
+        "get_baseline": {"id", "case_links", "cases"},
+        "search_cases": {"results"},
+        "get_evidence": {"claim_id", "document_id", "quote", "claim"},
+        "get_document": {"document", "claims", "processing", "ui_path"},
+        "get_case": {"id", "action", "action_claim_ids"},
+        "get_evidence_batch": {"results", "errors"},
+        "import_and_process_document": {
+            "mode", "document_id", "document", "processing", "case_ids", "errors", "error",
+            "ui_path",
+        },
+        "discover_patterns": {"mode", "pattern_ids", "pattern_count"},
+    }
+    for name, fields in expected.items():
+        assert fields <= tools[name].output_schema.get("properties", {}).keys(), name
+    definitions = tools["import_and_process_document"].output_schema["$defs"]
+    assert {"mode", "errors", "case_ids"} <= definitions["ProcessingResult"]["properties"].keys()
+    assert {"document_id", "subject", "evidence"} <= tools["get_evidence"].output_schema[
+        "$defs"
+    ]["ClaimDTO"]["properties"].keys()
+    for name in ("search_baselines", "search_cases"):
+        limit = tools[name].input_schema["properties"]["limit"]
+        assert limit["minimum"] == 1 and limit["maximum"] == 100
+    assert "isError" in tools["import_and_process_document"].description
+    assert "errors" in tools["get_evidence_batch"].description
 
 
 def test_stdio_tools_return_serializable_results_and_evidence():
@@ -92,7 +149,8 @@ def test_stdio_tools_return_serializable_results_and_evidence():
             evidence = await client.call_tool("get_evidence", {"claim_id": "claim-1"})
             assert evidence.structured_content["document_id"] == "document-1"
             assert evidence.structured_content["source_url"] == "https://example.org/article"
-            assert evidence.structured_content["evidence"]["quote"] == "推出免费工具"
+            assert evidence.structured_content["quote"] == "推出免费工具"
+            assert evidence.structured_content["claim"]["subject"]["text"] == "他们"
 
             missing = await client.call_tool("get_evidence", {"claim_id": "missing"})
             assert missing.is_error
@@ -131,9 +189,12 @@ def test_stdio_real_services_import_process_read_and_discover(tmp_path):
                 assert result["errors"] == []
                 assert result["processing"]["claim_count"] == 2
                 assert result["processing"]["case_count"] == 1
+                assert result["processing"]["mode"] == "fixture"
                 assert result["processing"]["errors"] == []
                 document_id = result["document"]["id"]
+                assert result["ui_path"] == f"/?view=documents&document={document_id}"
                 document = await client.call_tool("get_document", {"document_id": document_id})
+                assert document.structured_content["ui_path"] == result["ui_path"]
                 assert document.structured_content["document"]["normalized_text"] == record.text
                 claims = document.structured_content["claims"]
                 assert len(claims) == 2
