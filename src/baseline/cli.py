@@ -34,9 +34,10 @@ def main(argv: list[str] | None = None) -> int:
     repo = SQLiteRepository(path)
     if args.command == "serve-mcp":
         from baseline.mcp_server import create_server
+        from baseline.services.commands import CommandService
         from baseline.services.query import QueryService
 
-        create_server(QueryService(repo)).run()
+        create_server(QueryService(repo), CommandService(repo)).run()
         return 0
     from baseline.services.commands import CommandService
 
