@@ -38,7 +38,7 @@
 - 写最少、最直接、能测试的代码。
 - 只在四处做校验：LLM 输出的 JSON、外部输入、数据库写入、证据引句匹配。出错就显示错误并允许重试。
 - 不加微服务、消息队列、图数据库、Redis、权限系统、抽象工厂，也不为将来建空表和空接口。
-- fixture 与 live 在界面上可区分；fixture 结果不当作真实抽取汇报。
+- Web 仅使用 live；fixture 用于隔离回归测试，不得导入真实资料库或当作真实抽取汇报。历史记录仍保留抽取方式标识；现役库和启动入口以 README 为准。
 - 改代码时同步改相邻测试。
 
 ## 协作
@@ -55,11 +55,11 @@
 ## 命令
 
 ```bash
-uv sync
+uv sync --extra discovery
 uv run pytest -q
 uv run ruff check .
 uv run baseline init
-uv run baseline discover --mode fixture
+uv run baseline discover --mode live
 uv run baseline serve-api
 npm --prefix web install
 npm --prefix web run dev

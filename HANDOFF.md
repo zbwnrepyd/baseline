@@ -62,7 +62,7 @@ uv run ruff check .
 ## 4. 合入顺序
 
 初始链路已集成。新任务按契约 → 各模块 → 服务集成 → 端到端验证的依赖顺序合入；Web 使用 HTTP API，MCP 注入实际查询服务。
-全部合入后跑一次完整演示：导入 fixture → process → discover → 人工排除一个 Case → 重跑 → MCP 查询取回证据。
+全部合入后，在隔离临时库回归：导入 fixture → process → discover → 人工排除一个 Case → 重跑 → MCP 查询取回证据。正常 Web 和真实模型验收使用 README 指定的真实库，不加载演示数据；Fixture 回归不替代真实多文档验收。
 
 ## 5. 架构说明
 

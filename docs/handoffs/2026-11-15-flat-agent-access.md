@@ -4,7 +4,7 @@ Agent：主 Agent、Web、MCP　分支：`codex/core-chain`
 
 改动文件：`web/src/` 与 `web/tests/`；`src/baseline/` 下的领域类型、服务、HTTP、MCP、CLI 和发现；相邻测试；`README.md`、`BASELINE_SPEC.md`、`CONTRACTS.md`、`ARCHITECTURE.md` 和实施计划。
 
-如何运行：本机现有真实样本使用 README 中的 `data/core-chain.sqlite3` 和 15174 页面。MCP 客户端配置、模型环境及演示数据入口见 README；输入并处理后需显式发起全库模式发现。
+如何运行：真实样本和 MCP 接入的现役方法见[README](../../README.md)；输入并处理后需显式发起全库模式发现。当时的演示入口已于 2026-11-16 退役，后续整理见[真实数据入口交接](2026-11-16-live-only-web.md)。
 
 测试：`uv run --extra discovery pytest -q` 106 passed；`uv run ruff check .` 通过；`npm --prefix web test` 16 passed；`npm --prefix web run build` 通过。浏览器检查真实样本的 Case、Claim、原文及刷新恢复；独立临时演示库检查反馈、待重算和重新发现。真实 stdio 客户端与 HTTP 同库测试覆盖输入、处理、来源确认、发现与批量取证。
 

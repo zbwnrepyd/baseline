@@ -1,5 +1,7 @@
 # 核心链路实施计划
 
+> 已完成的历史计划，实施结果见[当轮交接](../../handoffs/2026-11-15-core-chain.md)。当前运行入口与剩余验收以[README](../../../README.md)为准。
+
 > **For agentic workers:** Use subagent-driven-development to implement the independent extraction and Web tasks; shared contracts, services and integration belong to the main agent.
 
 **Goal:** 用户能看见 Document → Claim → Case → Pattern/Baseline 的产物，修正主体与来源，并重新计算。

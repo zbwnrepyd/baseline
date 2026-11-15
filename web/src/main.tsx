@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { collectPages, ensureProcessSuccess, formatApiError } from './api-result.mjs'
 import { caseClaimGroups, caseIncludesClaim, confirmedOrigins, entityName, originalMention, originLabel, promotionCheckText, promotionMissing, selectDetail, statusLabel, detailLocationFromSearch, detailLocationSearch, isFixtureDocument, extractionModeLabel } from './view-model.mjs'
-import type { Case, Claim, DetailRoute, Doc, DocumentProcessing, EntityRef, Evidence, Mode, Page, Pattern, ProcessResult } from './types'
+import type { Case, Claim, DetailRoute, Doc, DocumentProcessing, EntityRef, Evidence, Page, Pattern, ProcessResult } from './types'
 import './style.css'
 
 const pages: { id: Page; name: string; explanation: string }[] = [
@@ -19,7 +19,6 @@ const labels: Record<string, string> = {
   observed: '观察记录', reported: '来源报道', opinion: '观点', forecast: '预测', hypothesis: '假设',
 }
 const label = (value: string) => labels[value] ?? statusLabel(value)
-const modeName = (mode: Mode) => mode === 'fixture' ? '演示 Fixture' : '真实模型 Live'
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
@@ -47,7 +46,6 @@ function Detail({ title, text, note }: { title: string; text?: string | null; no
 function App() {
   const initialLocation = useRef(detailLocationFromSearch(window.location.search)).current
   const [page, setPage] = useState<Page>(initialLocation.page)
-  const [mode, setMode] = useState<Mode>('live')
   const [docs, setDocs] = useState<Doc[]>([])
   const [claims, setClaims] = useState<Claim[]>([])
   const [cases, setCases] = useState<Case[]>([])
@@ -145,11 +143,11 @@ function App() {
   async function processDocument(doc: Doc) {
     openDetail('document', doc.id)
     await action(async () => {
-      try { return ensureProcessSuccess(await post<ProcessResult>('/process', { document_id: doc.id, mode })) }
+      try { return ensureProcessSuccess(await post<ProcessResult>('/process', { document_id: doc.id, mode: 'live' })) }
       catch (error) { throw new Error(`处理未完成，已保存的结果仍可查看：${message(error)}`) }
-    }, `处理完成（${modeName(mode)}）。文档产物已显示在下方。`)
+    }, '处理完成。文档产物已显示在下方。')
   }
-  function discover() { void action(() => post('/discover', { mode }), `模式已重新计算（${modeName(mode)}）。`) }
+  function discover() { void action(() => post('/discover', { mode: 'live' }), '模式已重新计算。') }
   function feedback(patternId: string, caseId: string, operation: string) {
     void action(() => post('/feedback', { target_type: 'pattern', target_id: patternId, operation, payload: { case_id: caseId } }), '反馈已记录，待重新计算模式后更新归属与效果。')
   }
@@ -165,7 +163,6 @@ function App() {
   const filteredClaims = claims.filter(claim => (!filterDoc || claim.document_id === filterDoc) && matches(entityName(claim.subject), claim.subject.text, claim.predicate, entityName(claim.object), claim.evidence.quote))
   const filteredCases = cases.filter(item => matches(item.subject_name, item.action, item.target, item.outcome_summary))
   const filteredPatterns = patterns.filter(item => matches(item.name, item.summary, ...item.generated_tags))
-  const fixtureBlocked = (doc: Doc) => mode === 'fixture' && !isFixtureDocument(doc)
 
   function ClaimLinks({ ids }: { ids: string[] }) {
     return <ul className="linked-list">{ids.map(id => {
@@ -181,10 +178,10 @@ function App() {
   }
 
   return <div className="app">
-    <header className="app-header"><strong>Baseline</strong><div className="header-actions"><span className={health ? 'connection online' : 'connection'}>{health ? '服务已连接' : '服务未连接'}</span><button disabled={loading} onClick={() => { setError(''); void refresh().catch(error => setError(message(error))) }}>刷新</button><label className="mode-control">下次运行<select value={mode} onChange={event => setMode(event.target.value as Mode)}><option value="fixture">演示 Fixture</option><option value="live">真实模型 Live</option></select></label></div></header>
+    <header className="app-header"><strong>Baseline</strong><div className="header-actions"><span className={health ? 'connection online' : 'connection'}>{health ? '服务已连接' : '服务未连接'}</span><button disabled={loading} onClick={() => { setError(''); void refresh().catch(error => setError(message(error))) }}>刷新</button></div></header>
     <nav className="stage-nav" aria-label="对象列表">{pages.map(item => <React.Fragment key={item.id}><button aria-current={page === item.id ? 'page' : undefined} className={page === item.id ? 'selected' : ''} onClick={() => setPage(item.id)}>{item.name}<span>{counts[item.id]}</span></button></React.Fragment>)}</nav>
     <main>
-      <div className="page-heading"><div><h1>{currentPage.name}</h1><p>{currentPage.explanation}</p></div>{page === 'patterns' && <button className="primary" disabled={busy || !cases.length} onClick={discover}>{patterns.length ? '重新计算' : '发现模式'} · {modeName(mode)}</button>}</div>
+      <div className="page-heading"><div><h1>{currentPage.name}</h1><p>{currentPage.explanation}</p></div>{page === 'patterns' && <button className="primary" disabled={busy || !cases.length} onClick={discover}>{patterns.length ? '重新计算' : '发现模式'}</button>}</div>
       {error && <div className="alert error" role="alert"><span>{error}</span><button aria-label="关闭错误" onClick={() => setError('')}>×</button></div>}
       {notice && <div className="alert success" role="status"><span>{notice}</span><button aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div>}
       {loading && <p className="loading" role="status">正在读取…</p>}
@@ -194,14 +191,13 @@ function App() {
           void action(async () => {
             const imported = await post<Doc>('/documents', inputType === 'text' ? { title, text: content, ...(sourceUrl ? { source_url: sourceUrl } : {}) } : { title, url: content })
             setTitle(''); setContent(''); setSourceUrl(''); openDetail('document', imported.id)
-          }, '文档已导入。选择运行方式后处理。')
+          }, '文档已导入。点击处理后使用真实模型抽取。')
         }}><div className="form-row"><label>标题<input required value={title} onChange={event => setTitle(event.target.value)} /></label><label>导入方式<select value={inputType} onChange={event => { setInputType(event.target.value as 'text' | 'url'); setContent('') }}><option value="text">粘贴正文</option><option value="url">公开链接</option></select></label></div><label>{inputType === 'text' ? '正文' : '公开链接'}{inputType === 'text' ? <textarea required value={content} onChange={event => setContent(event.target.value)} /> : <input required type="url" value={content} onChange={event => setContent(event.target.value)} placeholder="https://" />}</label>{inputType === 'text' && <label>来源链接（选填）<input type="url" value={sourceUrl} onChange={event => setSourceUrl(event.target.value)} placeholder="https://" /></label>}<button className="primary" disabled={busy}>导入</button></form></section>
       </>}
       <div className="table-toolbar"><label className="filter"><span>筛选</span><input type="search" aria-label="当前列表关键词" placeholder="当前列表关键词" value={keywords[page]} onChange={event => setKeywords(previous => ({ ...previous, [page]: event.target.value }))} /></label>{page === 'claims' && <label className="filter"><span>文档</span><select aria-label="按文档筛选" value={filterDoc} onChange={event => setFilterDoc(event.target.value)}><option value="">全部文档</option>{docs.map(doc => <option key={doc.id} value={doc.id}>{doc.title}</option>)}</select></label>}</div>
       {page === 'documents' && <>
-        <div className="table-wrap"><table><thead><tr><th>标题</th><th>状态</th><th>Claim</th><th>来源</th><th>来源分组</th><th>处理</th></tr></thead><tbody>{filteredDocs.map(doc => <tr key={doc.id}><td><button className="link" onClick={() => openDetail('document', doc.id)}>{doc.title}</button><small className={isFixtureDocument(doc) ? 'fixture-note' : 'muted'}>{extractionModeLabel(doc)}</small>{doc.error && <small className="error-text">{doc.error}</small>}</td><td><Badge value={doc.status} /></td><td>{claims.filter(claim => claim.document_id === doc.id).length}</td><td>{doc.source_url ? <a className="source-link" href={doc.source_url} target="_blank" rel="noreferrer">来源链接 ↗</a> : '粘贴正文'}</td><td><button className="link secondary-link" onClick={() => openDetail('document', doc.id)}>{originLabel(doc, docs)}</button></td><td><button disabled={busy || fixtureBlocked(doc)} title={fixtureBlocked(doc) ? '请在顶部选择真实模型 Live' : undefined} onClick={() => void processDocument(doc)}>{doc.status === 'pending' ? '处理' : '重新处理'}</button>{fixtureBlocked(doc) && <small>需选择真实模型 Live</small>}</td></tr>)}</tbody></table></div>
+        <div className="table-wrap"><table><thead><tr><th>标题</th><th>状态</th><th>Claim</th><th>来源</th><th>来源分组</th><th>处理</th></tr></thead><tbody>{filteredDocs.map(doc => <tr key={doc.id}><td><button className="link" onClick={() => openDetail('document', doc.id)}>{doc.title}</button><small className={isFixtureDocument(doc) ? 'fixture-note' : 'muted'}>{extractionModeLabel(doc)}</small>{doc.error && <small className="error-text">{doc.error}</small>}</td><td><Badge value={doc.status} /></td><td>{claims.filter(claim => claim.document_id === doc.id).length}</td><td>{doc.source_url ? <a className="source-link" href={doc.source_url} target="_blank" rel="noreferrer">来源链接 ↗</a> : '粘贴正文'}</td><td><button className="link secondary-link" onClick={() => openDetail('document', doc.id)}>{originLabel(doc, docs)}</button></td><td><button disabled={busy} onClick={() => void processDocument(doc)}>{doc.status === 'pending' ? '处理' : '重新处理'}</button></td></tr>)}</tbody></table></div>
         {!filteredDocs.length && <Empty>{docs.length ? '没有匹配的文档。' : health ? '暂无文档。导入正文或链接后开始处理。' : '后端未连接。'}</Empty>}
-        <div className="demo-section"><button disabled={busy} onClick={() => { setMode('fixture'); void action(() => post('/demo', {}), '虚构演示数据已加载（Fixture）。') }}>加载演示数据（Fixture）</button><span className="hint">四份虚构资料及演示结果</span></div>
       </>}
       {page === 'claims' && <>
         <div className="table-wrap"><table><thead><tr><th>主体</th><th>关系</th><th>对象</th><th>时间</th><th>来源</th><th>原文证据</th></tr></thead><tbody>{filteredClaims.map(claim => <tr key={claim.id}><td><button className="link" onClick={() => openDetail('claim', claim.id)}><EntityName value={claim.subject} /></button>{claim.review_state === 'needs_review' && <Badge value="needs_review" />}</td><td>{claim.predicate}</td><td><EntityName value={claim.object} /></td><td className="nowrap">{claim.event_time || '—'}</td><td><button className="link secondary-link" onClick={() => openDetail('document', claim.document_id, claim.id)}>{docById(claim.document_id)?.title ?? '来源文档'}</button></td><td className="quote-cell"><button className="link quote-link" onClick={() => openDetail('claim', claim.id)}>{claim.evidence.quote}</button></td></tr>)}</tbody></table></div>
@@ -227,7 +223,7 @@ function App() {
         <h2>{detailDoc.title}</h2><div className="detail-meta"><Badge value={detailDoc.status} /><span className={isFixtureDocument(detailDoc) ? 'fixture-note' : 'muted'}>{extractionModeLabel(detailDoc)}</span>{detailDoc.published_at && <span>{detailDoc.published_at}</span>}{detailDoc.source_url && <a href={detailDoc.source_url} target="_blank" rel="noreferrer">来源链接 ↗</a>}</div>
         {detailDoc.error && <p className="error-text">{detailDoc.error}</p>}
         {route.claimId && <section className="detail-section"><h3>原文</h3><OriginalText text={detailDoc.normalized_text || detailDoc.raw_text} quote={claimById(route.claimId)?.evidence.quote} /></section>}
-        <div className="detail-actions"><button disabled={busy || fixtureBlocked(detailDoc)} onClick={() => void processDocument(detailDoc)}>{detailDoc.status === 'pending' ? '处理文档' : '重新处理'} · {modeName(mode)}</button>{fixtureBlocked(detailDoc) && <span className="hint">请在顶部选择真实模型 Live。</span>}</div>
+        <div className="detail-actions"><button disabled={busy} onClick={() => void processDocument(detailDoc)}>{detailDoc.status === 'pending' ? '处理文档' : '重新处理'}</button></div>
         {processing && <section className="detail-section"><h3>处理产物</h3><p>{processing.claim_count} 条 Claim · {processing.case_draft_count} 个行动草稿 → {processing.case_count} 个 Case</p>{processing.unbuilt_cases.length > 0 && <div className="unbuilt"><h4>{processing.unbuilt_cases.length} 个草稿未组装为 Case</h4>{processing.unbuilt_cases.map(draft => <div key={draft.draft_id}><p><strong>{draft.subject_text}</strong> · {draft.action}</p><p className="error-text">{draft.reason}</p><ClaimLinks ids={draft.claim_ids} /></div>)}</div>}</section>}
         <OriginEditor key={detailDoc.id} doc={detailDoc} docs={docs} busy={busy} save={value => action(() => post('/feedback', { target_type: 'document', target_id: detailDoc.id, operation: 'set_origin_group', payload: { origin_group_id: value } }), '来源确认已保存，请重新计算模式。')} />
         {!!processing?.case_ids.length && <section className="detail-section"><h3>本篇 Case（{processing.case_count}）</h3><CaseLinks items={documentCases} /></section>}
@@ -258,7 +254,7 @@ function App() {
         <section className="detail-section"><h3>关联 Case</h3><p className="hint">是否属于模式与效果评价分别保存。效果反例仍可属于模式。</p><div className="table-wrap"><table><thead><tr><th>主体</th><th>行动</th><th>归属</th><th>效果</th><th>反馈</th></tr></thead><tbody>{detailPattern.case_links.map(link => {
           const item = patternCases.find(item => item.id === link.case_id) ?? caseById(link.case_id)
           return <tr key={link.case_id}><td><button className="link" onClick={() => openDetail('case', link.case_id)}>{item?.subject_name || '查看 Case'}</button></td><td>{item?.action ?? '—'}</td><td><Badge value={link.membership} /></td><td><Badge value={link.outcome} /></td><td><div className="feedback-actions"><button disabled={busy} onClick={() => feedback(detailPattern.id, link.case_id, link.membership === 'excluded' ? 'include_case' : 'exclude_case')}>{link.membership === 'excluded' ? '重新纳入' : '排除'}</button><button disabled={busy || link.outcome === 'against_effect'} onClick={() => feedback(detailPattern.id, link.case_id, 'mark_counterexample')}>标为反例</button></div></td></tr>
-        })}</tbody></table></div></section><div className="detail-actions"><button disabled={busy} onClick={discover}>重新计算 · {modeName(mode)}</button></div>
+        })}</tbody></table></div></section><div className="detail-actions"><button disabled={busy} onClick={discover}>重新计算</button></div>
       </>}
     </div></aside>
     })}</section>}
