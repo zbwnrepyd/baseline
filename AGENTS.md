@@ -9,7 +9,7 @@
 3. `CONTRACTS.md`：类型、数据库与模块接口。
 4. `PARALLEL_PLAN.md` 和 `HANDOFF.md`：任务分工与交接模板。
 
-冲突优先级：用户最新明确要求 > `CONTRACTS.md` > `BASELINE_SPEC.md` > 模块实现习惯。  
+冲突优先级：用户最新明确要求 > `CONTRACTS.md` > `BASELINE_SPEC.md` > 模块实现习惯。
 根目录若还有 `REVISIONS.md`，说明它尚未合入，主 Agent 先把它合入上面三份文档再做别的。
 
 ## 业务不变量
