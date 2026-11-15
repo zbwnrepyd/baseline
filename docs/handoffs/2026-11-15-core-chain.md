@@ -1,5 +1,7 @@
 # 核心链路交接 — 2026-11-15
 
+> 历史交付记录。2026-11-16 演示入口已退役，旧库已归档；后续整理见[真实数据入口交接](2026-11-16-live-only-web.md)，现役运行方法见[README](../../README.md)。
+
 Agent：主 Agent；分支：`codex/core-chain`；功能提交：`7e4d20c`（Web `4c32d5f`，抽取 `10a2c84`）。
 
 ## 改动文件
@@ -9,7 +11,7 @@ Agent：主 Agent；分支：`codex/core-chain`；功能提交：`7e4d20c`（Web
 - 测试：`tests/unit/test_extract_provider.py`、`test_resolve.py`、`test_cases.py`、`test_discovery.py`、`tests/integration/test_api.py`。
 - 文档：`README.md`、`BASELINE_SPEC.md`、`CONTRACTS.md`、`ARCHITECTURE.md`、`docs/superpowers/plans/2026-11-15-core-chain.md`。
 
-## 运行入口
+## 当时的运行入口
 
 真实库：`data/core-chain.sqlite3`，Web <http://127.0.0.1:15174/>；API `127.0.0.1:18001`。重启见 README。真实模式发现使用原项目的 `discovery` 可选依赖，已执行 `uv sync --extra discovery`。
 

@@ -11,6 +11,7 @@
 - `PatternDTO.promotion_checks` 默认空数组；每项 `PromotionCheck` 为 `key`、`label`、`passed`、`current: int | None`、`required: int | None`。发现时保存实际机制复核、行动证据、独立主体、独立来源四项结果，界面不从状态猜测未晋级原因。
 - 来源确认沿用 `POST /api/feedback` 的 `set_origin_group`。主体修正沿用 `correct_claim`，changes.subject 可保留 text 并设置 resolved_name、entity_id=null；服务在保存反馈后重放、解析并组装相关文档，无需重新调用模型。
 - Web 主导航为 Document、Claim、Case、Pattern/Baseline；对象与关联证据可并列查看，人工修正放在对应对象中。此决定覆盖旧计划的六页面和详情栈布局。
+- 2026-11-16：Web 的 `/api/process`、`/api/discover` 请求固定传 `mode=live`，移除演示加载和模式切换。HTTP、CLI、MCP 保留 Fixture 参数用于隔离回归测试，历史 `extraction_mode` 字段不变。
 - `Repository.list_case_drafts(document_id, include_inactive=False)` 可读取历史绑定；重抽组装结束后，将已无任何当前草稿关联的旧 Case 标为 superseded，按 ID 保留证据反查，避免混入当前列表。
 
 > 本文同时包含工程约束和目标契约；当前可运行能力与限制见 `README.md`，现有 DTO/Protocol 见 `src/baseline/domain/`；目标与实现不一致时应明确记录并修复契约缺口。
@@ -25,7 +26,7 @@
 4. `source_reliability` 是 1—5 的编辑评级，不是概率。`similarity` 是向量相似性，不是正确率。`promotion` 是满足条件的规则结果，不是客观证实。
 5. `modality=reported` 不意味着内容被独立确认。`causal_relation` 记录的是证据性质，不默认为因果成立。
 6. LLM 输出校验失败允许重试一次，然后标失败/待审；不得吞掉错误后生成空白“成功”。
-7. 如尚无真实模型，`--mode fixture` 明确模拟输出；`--mode live` 未配置模型应报清楚原因。
+7. 真实资料使用 `live`，未配置模型应报清楚原因；`fixture` 仅用于隔离测试并明确模拟输出，不进入真实资料库。
 
 ## 1. 关键实体与最少表
 
@@ -222,14 +223,12 @@ class QueryService(Protocol):
 ```bash
 uv run baseline init
 uv run baseline process --pending --mode live
-uv run baseline process --pending --mode fixture
-uv run baseline discover --mode fixture
 uv run baseline discover --mode live
 uv run baseline serve-api
 uv run baseline serve-mcp
 ```
 
-`fixture` 只识别内置演示资料；真实导入通过 Web、HTTP API 或 MCP。`import`、`review-queue`、`inspect` 命令以及 `serve-mcp --transport` 选项尚未实现。命令级错误应返回非零退出码，不输出假的成功消息。
+`process`、`discover` 也接受 `--mode fixture`，只识别内置资料，用于隔离测试；真实库始终使用 `--mode live`。真实导入通过 Web、HTTP API 或 MCP。`import`、`review-queue`、`inspect` 命令以及 `serve-mcp --transport` 选项尚未实现。命令级错误应返回非零退出码，不输出假的成功消息。
 
 ## 5. MCP 工具契约
 
