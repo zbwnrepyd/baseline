@@ -15,8 +15,8 @@ from baseline.domain.models import (
 
 
 class QueryFixture:
-    def search_baselines(self, query, limit=10, status=None):
-        if query != "工具" or limit != 2 or status != "active":
+    def search_baselines(self, query, limit=10, status=None, offset=0):
+        if query != "工具" or limit != 3 or status != "active" or offset:
             return []
         return [self.get_baseline("pattern-1")]
 
@@ -32,8 +32,8 @@ class QueryFixture:
             case_links=[PatternCaseLink(case_id="case-1")],
         )
 
-    def search_cases(self, query, limit=10, entity_id=None):
-        if query != "工具" or limit != 3 or entity_id != "entity-1":
+    def search_cases(self, query, limit=10, entity_id=None, offset=0):
+        if query != "工具" or limit != 4 or entity_id != "entity-1" or offset:
             return []
         return [
             CaseDTO(
@@ -93,6 +93,7 @@ def test_tool_schemas_describe_results_and_partial_errors():
         "search_cases": {"results"},
         "get_evidence": {"claim_id", "document_id", "quote", "claim"},
         "get_document": {"document", "claims", "processing", "ui_path"},
+        "list_documents": {"results", "total", "limit", "offset"},
         "get_case": {"id", "action", "action_claim_ids"},
         "get_evidence_batch": {"results", "errors"},
         "import_and_process_document": {
@@ -104,7 +105,9 @@ def test_tool_schemas_describe_results_and_partial_errors():
     for name, fields in expected.items():
         assert fields <= tools[name].output_schema.get("properties", {}).keys(), name
     definitions = tools["import_and_process_document"].output_schema["$defs"]
-    assert {"mode", "errors", "case_ids"} <= definitions["ProcessingResult"]["properties"].keys()
+    assert {"mode", "errors", "case_ids", "patterns_need_recompute"} <= definitions[
+        "ProcessingResult"
+    ]["properties"].keys()
     assert {"document_id", "subject", "evidence"} <= tools["get_evidence"].output_schema[
         "$defs"
     ]["ClaimDTO"]["properties"].keys()
@@ -131,6 +134,7 @@ def test_stdio_tools_return_serializable_results_and_evidence():
                 "search_cases",
                 "get_evidence",
                 "get_document",
+                "list_documents",
                 "get_case",
                 "get_evidence_batch",
             }

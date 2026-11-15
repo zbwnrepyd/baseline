@@ -14,3 +14,5 @@ export function statusLabel(status: string): string
 
 export function detailLocationFromSearch(search: string): { page: Page; routes: DetailRoute[] }
 export function detailLocationSearch(page: Page, routes: DetailRoute[]): string
+export function isFixtureDocument(doc: { source_kind: string; extraction_mode?: string | null }): boolean
+export function extractionModeLabel(doc: { source_kind: string; extraction_mode?: string | null }): string

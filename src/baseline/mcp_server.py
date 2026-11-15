@@ -13,6 +13,9 @@ from baseline.services.commands import CommandService
 
 class PatternResults(BaseModel):
     results: list[PatternDTO]
+    limit: int
+    offset: int
+    has_more: bool
 
 
 class PatternDetail(PatternDTO):
@@ -21,15 +24,19 @@ class PatternDetail(PatternDTO):
 
 class CaseResults(BaseModel):
     results: list[CaseDTO]
+    limit: int
+    offset: int
+    has_more: bool
 
 
 class EvidenceResult(BaseModel):
     claim_id: str
-    claim: ClaimDTO | None = None
+    claim: ClaimDTO
     document_id: str
     title: str
     source_url: str | None
     source_kind: str
+    extraction_mode: Literal["fixture", "live"] | None = None
     source_reliability: int | None
     published_at: str | None
     quote: str
@@ -56,6 +63,23 @@ class DocumentDetail(BaseModel):
     ui_path: str
 
 
+class DocumentSummary(BaseModel):
+    id: str
+    title: str
+    source_url: str | None
+    source_kind: str
+    extraction_mode: Literal["fixture", "live"] | None
+    status: str
+    ui_path: str
+
+
+class DocumentResults(BaseModel):
+    results: list[DocumentSummary]
+    total: int
+    limit: int
+    offset: int
+
+
 class ProcessingError(BaseModel):
     message: str
     segment_index: int | None = None
@@ -64,6 +88,7 @@ class ProcessingError(BaseModel):
 class ProcessingResult(DocumentProcessingDTO):
     mode: Literal["fixture", "live"] | None = None
     errors: list[ProcessingError] | None = None
+    patterns_need_recompute: bool | None = None
 
 
 class ImportResult(BaseModel):
@@ -79,6 +104,7 @@ class ImportResult(BaseModel):
 
 class DiscoveryResult(BaseModel):
     mode: Literal["fixture", "live"]
+    scope: Literal["all"]
     pattern_ids: list[str]
     pattern_count: int
 
@@ -95,17 +121,15 @@ def create_server(service: QueryService, commands: CommandService | None = None)
         status: Literal[
             "candidate", "active", "needs_recompute", "disputed", "superseded", "archived"
         ] | None = None,
+        offset: Annotated[int, Field(ge=0)] = 0,
     ) -> PatternResults:
         """Search patterns and baselines, optionally filtering by status.
 
         A needs_recompute status means the pattern awaits a new discovery run.
         """
-        return {
-            "results": [
-                pattern.model_dump(mode="json")
-                for pattern in service.search_baselines(query, limit=limit, status=status)
-            ]
-        }
+        patterns = service.search_baselines(query, limit=limit + 1, status=status, offset=offset)
+        return {"results": [pattern.model_dump(mode="json") for pattern in patterns[:limit]],
+                "limit": limit, "offset": offset, "has_more": len(patterns) > limit}
 
     @server.tool(annotations=read_only)
     def get_baseline(pattern_id: str) -> PatternDetail:
@@ -126,15 +150,13 @@ def create_server(service: QueryService, commands: CommandService | None = None)
 
     @server.tool(annotations=read_only)
     def search_cases(
-        query: str, entity_id: str | None = None, limit: Annotated[int, Field(ge=1, le=100)] = 10
+        query: str, entity_id: str | None = None, limit: Annotated[int, Field(ge=1, le=100)] = 10,
+        offset: Annotated[int, Field(ge=0)] = 0,
     ) -> CaseResults:
         """Search cases, optionally filtering by primary entity."""
-        return {
-            "results": [
-                case.model_dump(mode="json")
-                for case in service.search_cases(query, limit=limit, entity_id=entity_id)
-            ]
-        }
+        cases = service.search_cases(query, limit=limit + 1, entity_id=entity_id, offset=offset)
+        return {"results": [case.model_dump(mode="json") for case in cases[:limit]],
+                "limit": limit, "offset": offset, "has_more": len(cases) > limit}
 
     @server.tool(annotations=read_only)
     def get_evidence(claim_id: str) -> EvidenceResult:
@@ -144,6 +166,27 @@ def create_server(service: QueryService, commands: CommandService | None = None)
         except (ValueError, LookupError) as exc:
             raise ToolError(str(exc)) from exc
         return TypeAdapter(dict[str, Any]).dump_python(evidence, mode="json")
+
+    @server.tool(annotations=read_only)
+    def list_documents(
+        query: str = "",
+        limit: Annotated[int, Field(ge=1, le=100)] = 10,
+        offset: Annotated[int, Field(ge=0)] = 0,
+    ) -> DocumentResults:
+        """List document summaries, optionally matching the title or source URL."""
+        needle = query.strip().casefold()
+        documents = [doc for doc in service.list_documents()
+                     if not needle or needle in doc.title.casefold()
+                     or needle in (doc.source_url or "").casefold()]
+        return {
+            "results": [{
+                "id": doc.id, "title": doc.title, "source_url": doc.source_url,
+                "source_kind": doc.source_kind, "extraction_mode": doc.extraction_mode,
+                "status": doc.status,
+                "ui_path": f"/?view=documents&document={quote(doc.id, safe='')}",
+            } for doc in documents[offset:offset + limit]],
+            "total": len(documents), "limit": limit, "offset": offset,
+        }
 
     @server.tool(annotations=read_only)
     def get_document(document_id: str) -> DocumentDetail:
@@ -172,13 +215,9 @@ def create_server(service: QueryService, commands: CommandService | None = None)
 
         results contains successes and errors identifies missing IDs.
         """
-        results, errors = [], []
-        for claim_id in claim_ids:
-            try:
-                results.append(service.get_evidence(claim_id))
-            except (ValueError, LookupError) as exc:
-                errors.append({"claim_id": claim_id, "error": str(exc)})
-        return TypeAdapter(dict[str, Any]).dump_python({"results": results, "errors": errors}, mode="json")
+        return TypeAdapter(dict[str, Any]).dump_python(
+            service.get_evidence_batch(claim_ids), mode="json"
+        )
 
     if commands is not None:
         @server.tool()
@@ -233,6 +272,6 @@ def create_server(service: QueryService, commands: CommandService | None = None)
                 pattern_ids = commands.discover(mode)
             except (ValueError, LookupError) as exc:
                 raise ToolError(str(exc)) from exc
-            return {"mode": mode, "pattern_ids": pattern_ids, "pattern_count": len(pattern_ids)}
+            return {"mode": mode, "scope": "all", "pattern_ids": pattern_ids, "pattern_count": len(pattern_ids)}
 
     return server

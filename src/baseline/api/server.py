@@ -37,6 +37,10 @@ class DiscoverRequest(BaseModel):
     mode: Literal["fixture", "live"]
 
 
+class EvidenceBatchRequest(BaseModel):
+    claim_ids: list[str]
+
+
 def create_app(repository: Repository | None = None) -> FastAPI:
     repo = repository or SQLiteRepository(
         os.environ.get("BASELINE_DB_PATH", "data/baseline.sqlite3")
@@ -77,6 +81,13 @@ def create_app(repository: Repository | None = None) -> FastAPI:
     def list_claims(document_id: str | None = None) -> list[ClaimDTO]:
         return service.list_claims(document_id)
 
+    @app.get("/api/claims/{claim_id}", response_model=ClaimDTO)
+    def get_claim(claim_id: str) -> ClaimDTO:
+        try:
+            return service.get_claim(claim_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     @app.get("/api/documents/{document_id}/processing", response_model=DocumentProcessingDTO)
     def get_document_processing(document_id: str) -> DocumentProcessingDTO:
         try:
@@ -86,9 +97,10 @@ def create_app(repository: Repository | None = None) -> FastAPI:
 
     @app.get("/api/cases", response_model=list[CaseDTO])
     def search_cases(
-        query: str = "", limit: int = Query(default=100, ge=1, le=100), entity_id: str | None = None
+        query: str = "", limit: int = Query(default=100, ge=1, le=100), entity_id: str | None = None,
+        offset: int = Query(default=0, ge=0),
     ) -> list[CaseDTO]:
-        return service.search_cases(query, limit, entity_id)
+        return service.search_cases(query, limit, entity_id, offset)
 
     @app.get("/api/cases/{case_id}", response_model=CaseDTO)
     def get_case(case_id: str) -> CaseDTO:
@@ -112,9 +124,10 @@ def create_app(repository: Repository | None = None) -> FastAPI:
 
     @app.get("/api/patterns", response_model=list[PatternDTO])
     def search_patterns(
-        query: str = "", limit: int = Query(default=100, ge=1, le=100), status: str | None = None
+        query: str = "", limit: int = Query(default=100, ge=1, le=100), status: str | None = None,
+        offset: int = Query(default=0, ge=0),
     ) -> list[PatternDTO]:
-        return service.search_baselines(query, limit, status)
+        return service.search_baselines(query, limit, status, offset)
 
     @app.get("/api/patterns/{pattern_id}", response_model=PatternDTO)
     def get_pattern(pattern_id: str) -> PatternDTO:
@@ -130,12 +143,16 @@ def create_app(repository: Repository | None = None) -> FastAPI:
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.post("/api/evidence/batch")
+    def get_evidence_batch(body: EvidenceBatchRequest) -> dict:
+        return service.get_evidence_batch(body.claim_ids)
+
     @app.post("/api/process")
     def process(body: ProcessRequest) -> dict:
         try:
             result = commands.process(body.document_id, body.mode)
             if result["errors"]:
-                raise HTTPException(status_code=422, detail=result["errors"])
+                raise HTTPException(status_code=422, detail=result)
             return result
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -145,7 +162,7 @@ def create_app(repository: Repository | None = None) -> FastAPI:
     @app.post("/api/discover")
     def discover(body: DiscoverRequest) -> dict:
         try:
-            return {"mode": body.mode, "pattern_ids": commands.discover(body.mode)}
+            return {"mode": body.mode, "scope": "all", "pattern_ids": commands.discover(body.mode)}
         except (ValueError, TypeError, RuntimeError, httpx.HTTPError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

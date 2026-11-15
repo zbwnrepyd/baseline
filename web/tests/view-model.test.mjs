@@ -2,6 +2,16 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { caseClaimGroups, caseIncludesClaim, confirmedOrigins, entityName, originalMention, originLabel, promotionMissing } from '../src/view-model.mjs'
 
+test('以抽取模式识别演示数据并兼容旧记录', async () => {
+  const { isFixtureDocument, extractionModeLabel } = await import('../src/view-model.mjs')
+  assert.equal(isFixtureDocument({ source_kind: 'url', extraction_mode: 'fixture' }), true)
+  assert.equal(isFixtureDocument({ source_kind: 'fixture', extraction_mode: null }), true)
+  assert.equal(isFixtureDocument({ source_kind: 'official', extraction_mode: 'live' }), false)
+  assert.equal(extractionModeLabel({ source_kind: 'url', extraction_mode: 'fixture' }), '虚构演示资料 · Fixture')
+  assert.equal(extractionModeLabel({ source_kind: 'official', extraction_mode: 'live' }), '真实抽取 · Live')
+  assert.equal(extractionModeLabel({ source_kind: 'official', extraction_mode: null }), '抽取方式未记录')
+})
+
 test('主体优先显示解析名称，保留代词原文', () => {
   const subject = { text: '他们', resolved_name: '贝时莱' }
   assert.equal(entityName(subject), '贝时莱')

@@ -1,3 +1,13 @@
+export async function collectPages(fetchPage) {
+  const limit = 100
+  const results = []
+  for (let offset = 0; ; offset += limit) {
+    const page = await fetchPage(offset, limit)
+    results.push(...page)
+    if (page.length < limit) return results
+  }
+}
+
 export function formatApiError(detail, fallback) {
   if (typeof detail === 'string') return detail
   if (detail && typeof detail === 'object' && !Array.isArray(detail) && Array.isArray(detail.errors)) return formatApiError(detail.errors, fallback)

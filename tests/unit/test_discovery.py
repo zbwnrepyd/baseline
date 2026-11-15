@@ -73,6 +73,15 @@ def test_promotion_and_stable_id(repo):
     assert discover(repo, Embedder(), Reviewer()) == ids
 
 
+def test_discovery_with_no_remaining_cases_retires_previous_pattern(repo, monkeypatch):
+    from baseline.discovery import discover
+
+    pattern_id = discover(repo, Embedder(), Reviewer())[0]
+    monkeypatch.setattr(repo, "list_cases", list)
+    assert discover(repo, Embedder(), Reviewer()) == []
+    assert repo.get_pattern(pattern_id).status == "disputed"
+
+
 def test_promotion_checks_explain_actual_custom_thresholds_and_reviewer_result(repo):
     from baseline.discovery import ReviewResult, discover
 

@@ -90,8 +90,10 @@ class CommandService:
 
     def invalidate_patterns(self, pattern_ids: set[str] | None = None) -> None:
         for pattern in self.repository.list_patterns():
-            if pattern.status == "active" and (pattern_ids is None or pattern.id in pattern_ids):
-                pattern.status = "disputed"
+            if pattern.status in {"active", "candidate"} and (
+                pattern_ids is None or pattern.id in pattern_ids
+            ):
+                pattern.status = "needs_recompute"
                 pattern.version += 1
                 self.repository.save_pattern(pattern)
 
@@ -141,9 +143,19 @@ class CommandService:
             raise LookupError(f"document not found: {document_id}")
         self.invalidate_patterns()
         result = extract_document(self.repository, document_id, extractor)
-        replay_upstream_feedback(self.repository)
-        resolve_document(self.repository, document_id)
-        build_for_document(self.repository, document_id)
+        document = self.repository.get_document(document_id)
+        document.extraction_mode = mode
+        self.repository.update_document(document)
+        try:
+            replay_upstream_feedback(self.repository)
+            resolve_document(self.repository, document_id)
+            build_for_document(self.repository, document_id)
+        except Exception as exc:
+            document = self.repository.get_document(document_id)
+            document.status = "failed"
+            document.error = str(exc)
+            self.repository.update_document(document)
+            raise
         from baseline.services.query import QueryService
 
         report = QueryService(self.repository).get_document_processing(document_id)
@@ -151,6 +163,9 @@ class CommandService:
             **report.model_dump(),
             "mode": mode,
             "errors": [error.model_dump() for error in result.errors],
+            "patterns_need_recompute": any(
+                pattern.status == "needs_recompute" for pattern in self.repository.list_patterns()
+            ),
         }
 
     def discover(self, mode: str) -> list[str]:

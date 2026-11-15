@@ -2,11 +2,15 @@
 
 ## 2026-11-15 核心链路增量
 
+- `DocumentDTO.extraction_mode: fixture | live | null` 保存最近一次抽取的模式，独立于 `source_kind`；旧记录缺失时为 null。证据与 MCP 文档摘要也返回该字段。
+- 输入或反馈后，受影响的 `active`、`candidate` Pattern 转为 `needs_recompute`；`disputed` 保留给有争议或无法唯一确定后继的模式。重新发现按实际证据重新判定。旧数据库中的 `disputed` 曾混合两种含义，不能自动可靠区分。
+- `POST /api/process` 的部分分段失败返回 422，`detail` 包含完整处理报告及 `errors`，已保存的产物可继续读取；`GET /api/claims/{id}` 读取 Claim，`POST /api/evidence/batch` 批量返回证据，证据包含完整 Claim 和来源。
+- `GET /api/cases`、`GET /api/patterns` 支持 `limit` 和 `offset`；MCP 的案例与模式搜索同时返回 `has_more`，页面连续读取全部批次。
 - `EntityRef.resolved_name: str | None = None` 保存根据文内上下文解析的主体名称；`text` 和 evidence.quote 保留原文提及。代词不注册为全局别名。
 - `GET /api/documents/{document_id}/processing` 返回 `DocumentProcessingDTO`：`document_id`、`claim_count`、`case_draft_count`、`case_count`、`case_ids`、`unbuilt_cases`。每项未形成 Case 的记录含 `draft_id`、`subject_text`、`action`、`claim_ids`、`reason`；由现有草稿及当前证据计算，不新增任务表。`POST /api/process` 也返回这些字段及既有 mode/errors。
 - `PatternDTO.promotion_checks` 默认空数组；每项 `PromotionCheck` 为 `key`、`label`、`passed`、`current: int | None`、`required: int | None`。发现时保存实际机制复核、行动证据、独立主体、独立来源四项结果，界面不从状态猜测未晋级原因。
 - 来源确认沿用 `POST /api/feedback` 的 `set_origin_group`。主体修正沿用 `correct_claim`，changes.subject 可保留 text 并设置 resolved_name、entity_id=null；服务在保存反馈后重放、解析并组装相关文档，无需重新调用模型。
-- Web 主导航为 Document、Claim、Case、Pattern/Baseline 四阶段；人工修正放回对应对象详情。此决定覆盖旧计划的六页面布局。
+- Web 主导航为 Document、Claim、Case、Pattern/Baseline；对象与关联证据可并列查看，人工修正放在对应对象中。此决定覆盖旧计划的六页面和详情栈布局。
 - `Repository.list_case_drafts(document_id, include_inactive=False)` 可读取历史绑定；重抽组装结束后，将已无任何当前草稿关联的旧 Case 标为 superseded，按 ID 保留证据反查，避免混入当前列表。
 
 > 本文同时包含工程约束和目标契约；当前可运行能力与限制见 `README.md`，现有 DTO/Protocol 见 `src/baseline/domain/`；目标与实现不一致时应明确记录并修复契约缺口。
@@ -225,18 +229,24 @@ uv run baseline serve-api
 uv run baseline serve-mcp
 ```
 
-`fixture` 只识别内置演示资料；真实导入通过 Web 或 HTTP API。`import`、`review-queue`、`inspect` 命令以及 `serve-mcp --transport` 选项尚未实现。命令级错误应返回非零退出码，不输出假的成功消息。
+`fixture` 只识别内置演示资料；真实导入通过 Web、HTTP API 或 MCP。`import`、`review-queue`、`inspect` 命令以及 `serve-mcp --transport` 选项尚未实现。命令级错误应返回非零退出码，不输出假的成功消息。
 
-## 5. MCP 工具契约（V1 只读）
+## 5. MCP 工具契约
 
-MCP Server 不复制业务逻辑，调用 QueryService。使用官方 Python SDK；本地默认 `stdio`，日志写 stderr，不向 stdout 打印调试内容。
+MCP Server 不复制业务逻辑，调用 CommandService 和 QueryService。使用官方 Python SDK；本地默认 `stdio`，日志写 stderr，不向 stdout 打印调试内容。
 
 | tool | 输入 | 返回 |
 |---|---|---|
-| `search_baselines` | `query: str`, `limit: int=10`, `status: str|null` | id、名称、机制、状态、标签、证据等级、独立案例数量 |
+| `search_baselines` | `query: str`, `limit: int=10`, `offset: int=0`, `status: str|null` | 模式列表及 `has_more` |
 | `get_baseline` | `pattern_id: str` | 完整 PatternDTO、成员 Case 摘要、来源 Claim ID |
-| `search_cases` | `query: str`, `entity_id: str|null`, `limit: int=10` | Case 摘要、行为、观察结果、Claim ID |
+| `search_cases` | `query: str`, `entity_id: str|null`, `limit: int=10`, `offset: int=0` | Case 列表及 `has_more` |
 | `get_evidence` | `claim_id: str` | 原文引句、Document ID、URL、发表时间、来源属性、上下文段落 |
+| `list_documents` | `query`、`limit`、`offset` | 文档摘要、总数和定位页面的相对路径 |
+| `get_document` | `document_id: str` | 文档、Claim 和处理报告 |
+| `get_case` | `case_id: str` | Case 及按角色关联的 Claim ID |
+| `get_evidence_batch` | `claim_ids: list[str]` | 各 Claim 的证据，未找到的 ID 分别列入 errors |
+| `import_and_process_document` | `mode`、正文及标题或 `url`，可选 `source_url` | 文档、Claim/Case 处理报告、Case ID 和错误；不自动发现模式 |
+| `discover_patterns` | `mode: fixture\|live` | 对全库 Case 发现模式，返回 Pattern ID |
 
 回答上层 Agent 时必须可追溯，不允许 MCP 返回「这是行业共识」而不附入选案例数与来源。
 
@@ -270,7 +280,7 @@ Contract Freeze 后：
 - Case 自动合并以规范化主体、相容时间窗口、`pattern_text` 相似性为候选；草稿幂等键包含来源和草稿身份。Pattern 继承旧 ID 时做一对一匹配，拆分/合并保留沿革并防止反馈错绑。
 - `pattern_cases` 的 `membership=member/excluded` 与 `outcome=supports_effect/against_effect/unknown` 分开；有效行为反例仍计入模式存在。一个 Case 同时最多属于一个活动模式。`mark_counterexample` 不改变成员身份。
 - `must_link` 和 `cannot_link` 对最终结果生效；按 must-link 连通分量处理 cannot-link。真正冲突会报错并要求审核；当前没有单独审核队列。Claim/实体、Case、Pattern 各阶段消费前应用对应反馈，统计和晋级在最终反馈后执行。
-- `QueryService` 支持 `get_baseline` 及 Pattern 状态、Case 主体筛选；四个 MCP 工具仍为只读。HTTP API 以 Pydantic DTO 导出 OpenAPI，前端不直接访问存储。错误通过非成功状态码返回可读信息。
+- `QueryService` 支持 `get_baseline` 及 Pattern 状态、Case 主体筛选；MCP 支持输入处理、发现和读取。HTTP API 以 Pydantic DTO 导出 OpenAPI，前端不直接访问存储。错误通过非成功状态码返回可读信息。
 - HTTP 路由：`GET /api/health`；`GET/POST /api/documents`；`GET /api/documents/{id}`；`POST /api/process`；`GET /api/claims`；`GET /api/cases`、`GET /api/cases/{id}`；`POST /api/discover`；`GET /api/patterns`、`GET /api/patterns/{id}`；`POST /api/feedback`；`GET /api/evidence/{claim_id}`；`GET /api/search`。正文和 URL 可通过 HTTP 导入；文件上传及 CSV HTTP 接口尚未实现。
 - 反馈 P0 包括原 §2.4 的操作、`set_origin_group`、`include_case`。`rename`、`retag`、`mark_case_counterexample`、`mark_case_irrelevant`、`mark_case_support` 分别映射到 `rename_pattern`、`retag_pattern`、`mark_counterexample`、`exclude_case`、`include_case`。
 

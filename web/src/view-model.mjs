@@ -55,6 +55,15 @@ export function selectDetail(routes, route) {
   return index < 0 ? [...routes, route] : routes.map((item, i) => i === index ? route : item)
 }
 
+export function isFixtureDocument(doc) {
+  return doc.source_kind === 'fixture' || doc.extraction_mode === 'fixture'
+}
+
+export function extractionModeLabel(doc) {
+  if (isFixtureDocument(doc)) return '虚构演示资料 · Fixture'
+  return doc.extraction_mode === 'live' ? '真实抽取 · Live' : '抽取方式未记录'
+}
+
 export function statusLabel(status) {
   return { needs_recompute: '待重新计算', disputed: '有争议' }[status] ?? status
 }

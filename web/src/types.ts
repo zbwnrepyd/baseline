@@ -15,6 +15,7 @@ export type Doc = {
   normalized_text: string
   source_url: string | null
   source_kind: string
+  extraction_mode?: Mode | null
   origin_group_id: string | null
   origin_hint: string | null
   published_at: string | null

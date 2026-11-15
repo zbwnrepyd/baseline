@@ -179,8 +179,6 @@ def discover(
     min_origins: int = 2,
 ) -> list[str]:
     cases = sorted(repo.list_cases(), key=lambda x: x.id)
-    if not cases:
-        return []
     if not -1 <= similarity_threshold <= 1 or min_entities < 1 or min_origins < 1:
         raise ValueError("invalid discovery thresholds")
     feedback = sorted(repo.list_feedback(), key=lambda x: (x.created_at, x.id))

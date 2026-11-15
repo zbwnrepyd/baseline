@@ -1,6 +1,6 @@
 # Baseline — 产品需求与技术架构规范（MVP v1.0）
 
-> 2026-11-15 用户确认的界面收敛：核心是各环节产物可见并可构建 Baseline。Web 主导航收为 Document → Claim → Case → Pattern/Baseline；列表一行一个对象、属性列统一，详情呈现证据角色及上下游关联。删除口号、装饰性分块和独立审核/搜索页，将必要反馈附在相关对象详情。空字段不占详情块，未形成 Case 必须显示实际原因。主体解析保留原文提及，修正可直接重组装；来源确认与实际晋级缺项可在 Web 操作。此修订覆盖下文及旧并行计划的六页面布局。
+> 2026-11-15 用户确认的界面与接入要求：各环节产物可见并可构建 Baseline。Web 各对象平级展示，一行一个对象，当前对象与关联证据同时可查看；必要反馈附在对象上。智能体可通过 MCP 输入并处理资料、发现模式及取回证据，HTTP 与 MCP 共用服务。本篇处理和全库模式发现的范围要区分；`needs_recompute` 表示待重新计算，`disputed` 表示有争议。此修订覆盖下文与旧并行计划的六页面及只读 MCP 范围。
 
 > 状态：产品目标与验收规格，部分目标尚未实现；当前能力和限制以 `README.md`、`ARCHITECTURE.md` 为准。日期：2026-11-12。目标读者：Codex 主 Agent、并行子 Agent、项目维护者。
 > 本文件定义**为什么做、做什么、何时算完成**；精确字段和接口见 `CONTRACTS.md`；协作规则见 `AGENTS.md`；任务分工见 `PARALLEL_PLAN.md`。
@@ -78,7 +78,7 @@
 
 - `generated_tags` 来自模型对成员案例的归纳，不受预设业务类别约束；相近标签可以合并，人工可重命名。
 - `evidence_level` 为 `pattern_only`、`observational_outcomes`、`comparative_evidence` 三种**证据表达**，非 0.8 可信度。
-- 阶段状态：`candidate` → `active`；后续可为 `disputed`、`superseded`、`archived`；新证据触发重算，但不静默覆盖人工审核。
+- 阶段状态：`candidate` → `active`；受输入或反馈影响后为 `needs_recompute`，重新发现后重新判定；`disputed` 表示存在争议或无法唯一确定后继，另有 `superseded`、`archived`。新证据不静默覆盖人工审核。
 - 不把支持案例数除以收录公司数直接宣称「行业普及率」；只报告当前案例库中的观察。
 
 ## 3. 事实库与 Baseline 库：逻辑分离、物理简化
@@ -175,7 +175,7 @@ UI 优先信息密度、可跳转、可编辑；不做仪表盘造型、动画�
 ## 7. API 与跨端调用
 
 - 业务能力通过稳定的 Python 服务函数暴露；FastAPI HTTP 接口、CLI 和 MCP 共用同一 service。独立 Web 前端只调用 HTTP API。
-- V1 本地 MCP 以 `stdio` 运行；至少提供 `search_baselines`、`get_baseline`、`search_cases`、`get_evidence`，全部只读。
+- 本地 MCP 以 `stdio` 运行，支持输入并处理资料、显式发起全库模式发现，以及检索和读取产物与证据。
 - ChatGPT 等不能直接访问本机 stdio 的客户端，需后续部署**远程 HTTPS + Streamable HTTP + 相应授权**；这不应阻塞本地 MVP。MCP 官方 Python SDK 已提供 stdio 和 Streamable HTTP。按锁文件中的实际 SDK 版本核对接口，避免混用不同版本示例。
 - 外部调用返回结构化 JSON + 来源 ID / URL / 原文引用，不直接返回没有根据的「行业普遍如此」判断。
 - V1 提供 FastAPI HTTP 服务和 OpenAPI Schema，供独立 Web 客户端及外部工具调用；HTTP、CLI、MCP 均为同一服务层的薄适配器。
@@ -205,7 +205,7 @@ baseline/
 │   ├── review/           # feedback/replay
 │   ├── services/         # application operations and search
 │   ├── api/              # FastAPI HTTP adapter
-│   ├── mcp_server.py     # MCP read-only adapter
+│   ├── mcp_server.py     # MCP adapter
 │   └── cli.py            # import/process/discover commands
 ├── web/                  # 独立 React + TypeScript 前端
 ├── tests/
@@ -275,4 +275,4 @@ baseline/
 - Pattern 的成员关系与效果评价分开；反例不减少模式存在的主体数。发现顺序为聚类、模型复核、人工约束、统计、晋级；人工约束不能被自动运行推翻。
 - 人工更正与关联在对应的下游计算前生效；人工命名、标签、条件和成员关系优先，计数、状态、证据等级可按规则重算。冲突进入审核，不删除历史证据。
 - Step 0 在最小 live 抽取完成之后、契约冻结之前执行；有真实样本和模型配置时输出报告并等待用户确认。缺少任一条件时跳过，明确报告真实抽取未验证。
-- Web 前端与 Python API 独立构建和运行；后端服务层同时供 HTTP、CLI、只读 MCP 使用。不存在预设的未来模型名称，提供可配置模型适配器。
+- Web 前端与 Python API 独立构建和运行；后端服务层同时供 HTTP、CLI、MCP 使用。不存在预设的未来模型名称，提供可配置模型适配器。

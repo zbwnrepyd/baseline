@@ -21,6 +21,7 @@ class DocumentDTO(BaseModel):
     content_hash: str
     source_url: str | None = None
     source_kind: str = "unknown"
+    extraction_mode: Literal["fixture", "live"] | None = None
     source_reliability: int | None = Field(default=None, ge=1, le=5)
     origin_group_id: str | None = None
     origin_hint: str | None = None
@@ -224,7 +225,9 @@ class PatternDTO(BaseModel):
     mechanism: str
     conditions: list[str] = Field(default_factory=list)
     generated_tags: list[str] = Field(default_factory=list)
-    status: Literal["candidate", "active", "disputed", "superseded", "archived"] = "candidate"
+    status: Literal[
+        "candidate", "active", "needs_recompute", "disputed", "superseded", "archived"
+    ] = "candidate"
     evidence_level: Literal[
         "pattern_only", "observational_outcomes", "comparative_evidence"
     ] = "pattern_only"

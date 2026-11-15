@@ -33,6 +33,12 @@ def test_api_returns_source_evidence_from_persisted_claim(tmp_path):
     assert result.json()["quote"] == "甲推出免费工具"
     assert result.json()["document_id"] == doc.id
     assert result.json()["source_url"] == "https://example.org/article"
+    assert result.json()["claim"]["predicate"] == "推出"
+    assert client.get(f"/api/claims/{claim_id}").json()["evidence"]["quote"] == "甲推出免费工具"
+    batch = client.post("/api/evidence/batch", json={"claim_ids": [claim_id, "missing"]})
+    assert batch.status_code == 200
+    assert batch.json()["results"] == [result.json()]
+    assert batch.json()["errors"][0]["claim_id"] == "missing"
 
 
 def test_api_returns_404_for_missing_evidence(tmp_path):
@@ -55,6 +61,22 @@ def test_api_imports_text_and_deduplicates_content(tmp_path):
     assert len(client.get("/api/documents").json()) == 1
 
 
+def test_case_and_pattern_lists_can_read_beyond_first_page(tmp_path):
+    from baseline.api.server import create_app
+    from baseline.domain.models import CaseDTO, PatternDTO
+
+    repo = SQLiteRepository(tmp_path / "pages.sqlite3")
+    for index in range(101):
+        repo.save_case(CaseDTO(id=f"case-{index}", primary_entity_id=f"entity-{index}", action="行动"))
+        repo.save_pattern(PatternDTO(id=f"pattern-{index}", name="模式", summary="概述", mechanism="机制"))
+    client = TestClient(create_app(repository=repo))
+    for path, last_id in (("/api/cases", "case-100"), ("/api/patterns", "pattern-100")):
+        assert len(client.get(path, params={"limit": 100}).json()) == 100
+        last_page = client.get(path, params={"limit": 100, "offset": 100})
+        assert last_page.status_code == 200
+        assert [item["id"] for item in last_page.json()] == [last_id]
+
+
 def test_fixture_demo_produces_traceable_baseline_and_preserves_exclusion(tmp_path):
     from baseline.api.server import create_app
 
@@ -75,7 +97,7 @@ def test_fixture_demo_produces_traceable_baseline_and_preserves_exclusion(tmp_pa
         "payload": {"case_id": case_id},
     }
     assert client.post("/api/feedback", json=feedback).status_code == 200
-    assert client.get(f"/api/patterns/{active['id']}").json()["status"] == "disputed"
+    assert client.get(f"/api/patterns/{active['id']}").json()["status"] == "needs_recompute"
     assert client.post("/api/discover", json={"mode": "fixture"}).status_code == 200
     updated = client.get(f"/api/patterns/{active['id']}").json()
     assert (
@@ -97,6 +119,22 @@ def test_live_processing_requires_explicit_model_configuration(tmp_path, monkeyp
     assert "MODEL_BASE_URL" in response.json()["detail"]
 
 
+def test_fixture_extraction_preserves_document_source_type(tmp_path):
+    from baseline.services.commands import CommandService
+    from baseline.services.demo import demo_records
+
+    repo = SQLiteRepository(tmp_path / "source-type.sqlite3")
+    service = CommandService(repo)
+    sample = demo_records()[0]
+    document = service.import_document(title=sample.title, text=sample.text)
+    document.source_kind = "official"
+    repo.update_document(document)
+    service.process(document.id, "fixture")
+    saved = repo.get_document(document.id)
+    assert saved.source_kind == "official"
+    assert saved.extraction_mode == "fixture"
+
+
 def test_reprocessing_invalidates_published_patterns_until_rediscovery(tmp_path):
     from baseline.api.server import create_app
 
@@ -112,9 +150,72 @@ def test_reprocessing_invalidates_published_patterns_until_rediscovery(tmp_path)
         ).status_code
         == 200
     )
-    assert client.get(f"/api/patterns/{pattern['id']}").json()["status"] == "disputed"
+    assert client.get(f"/api/patterns/{pattern['id']}").json()["status"] == "needs_recompute"
     assert client.post("/api/discover", json={"mode": "fixture"}).status_code == 200
     assert client.get(f"/api/patterns/{pattern['id']}").json()["status"] == "active"
+
+
+def test_processing_marks_candidates_for_recalculation_too(tmp_path):
+    from baseline.api.server import create_app
+
+    repo = SQLiteRepository(tmp_path / "candidate.sqlite3")
+    client = TestClient(create_app(repository=repo))
+    assert client.post("/api/demo").status_code == 200
+    pattern = repo.list_patterns()[0]
+    pattern.status = "candidate"
+    repo.save_pattern(pattern)
+    document = client.get("/api/documents").json()[0]
+    assert client.post("/api/process", json={"document_id": document["id"], "mode": "fixture"}).status_code == 200
+    assert client.get(f"/api/patterns/{pattern.id}").json()["status"] == "needs_recompute"
+    assert client.post("/api/discover", json={"mode": "fixture"}).status_code == 200
+    assert client.get(f"/api/patterns/{pattern.id}").json()["status"] == "active"
+
+
+def test_partial_processing_failure_returns_saved_results(tmp_path, monkeypatch):
+    from baseline.api.server import create_app
+    from baseline.domain.models import ExtractionError
+    from baseline.extract import FixtureExtractor
+    from baseline.services.demo import demo_records
+
+    original = FixtureExtractor.extract
+
+    def extract_with_partial_error(self, document_id, text):
+        result = original(self, document_id, text)
+        result.errors.append(ExtractionError(segment_index=1, message="处理失败"))
+        return result
+
+    monkeypatch.setattr(FixtureExtractor, "extract", extract_with_partial_error)
+    client = TestClient(create_app(repository=SQLiteRepository(tmp_path / "partial.sqlite3")))
+    sample = demo_records()[0]
+    document = client.post("/api/documents", json={"title": sample.title, "text": sample.text}).json()
+    response = client.post("/api/process", json={"document_id": document["id"], "mode": "fixture"})
+    assert response.status_code == 422
+    result = response.json()["detail"]
+    assert result["document_id"] == document["id"]
+    assert result["claim_count"] == 2
+    assert result["case_count"] == 1
+    assert result["errors"][0]["message"] == "处理失败"
+    assert client.get(f"/api/cases/{result['case_ids'][0]}").status_code == 200
+
+
+def test_case_assembly_failure_does_not_mark_document_processed(tmp_path, monkeypatch):
+    import baseline.cases
+    from baseline.api.server import create_app
+    from baseline.services.demo import demo_records
+
+    def fail_build(repository, document_id):
+        raise ValueError("Case 组装失败")
+
+    monkeypatch.setattr(baseline.cases, "build_for_document", fail_build)
+    client = TestClient(create_app(repository=SQLiteRepository(tmp_path / "build-failed.sqlite3")))
+    sample = demo_records()[0]
+    document = client.post("/api/documents", json={"title": sample.title, "text": sample.text}).json()
+    response = client.post("/api/process", json={"document_id": document["id"], "mode": "fixture"})
+    assert response.status_code == 400
+    saved = client.get(f"/api/documents/{document['id']}").json()
+    assert saved["status"] == "failed"
+    assert saved["error"] == "Case 组装失败"
+    assert len(client.get("/api/claims", params={"document_id": document["id"]}).json()) == 2
 
 
 def test_case_drafts_can_be_inspected_for_manual_split(tmp_path):
