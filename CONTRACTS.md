@@ -75,7 +75,7 @@
 }
 ```
 
-输出语义：`ExtractionResult = {document_id, extractor_id, prompt_version, claims: ClaimDTO[]}`；实际抽取阶段 `id` 和解析好的 `entity_id` 可以暂时为 null，由存储与实体消歧层赋值。`event_time` 可以用年月等精度标记，内部最好同时保存 `time_precision`，不得虚构某日。原文片段不匹配时设置 `review_state=needs_review`。
+输出语义：`ExtractionResult = {document_id, extractor_id, prompt_version, origin_hint, claims, case_drafts, errors}`；实际抽取阶段 `id` 和解析好的 `entity_id` 可以暂时为 null，由存储与实体消歧层赋值。`event_time` 可以用年月等精度标记，不得虚构某日。原文片段不匹配时设置 `review_state=needs_review`。
 
 指标 Claim 示例（一个指标单独一条）：
 
@@ -207,8 +207,8 @@ class ReviewService(Protocol):
     def list_pending(self) -> list[dict]: ...
 
 class QueryService(Protocol):
-    def search_cases(self, query: str, limit: int = 10, entity_id: str | None = None) -> list[CaseDTO]: ...
-    def search_baselines(self, query: str, limit: int = 10, status: str | None = None) -> list[PatternDTO]: ...
+    def search_cases(self, query: str, limit: int = 10, entity_id: str | None = None, offset: int = 0) -> list[CaseDTO]: ...
+    def search_baselines(self, query: str, limit: int = 10, status: str | None = None, offset: int = 0) -> list[PatternDTO]: ...
     def get_baseline(self, pattern_id: str) -> PatternDTO: ...
     def get_evidence(self, claim_id: str) -> dict: ...
 ```
@@ -281,7 +281,7 @@ Contract Freeze 后：
 - `pattern_cases` 的 `membership=member/excluded` 与 `outcome=supports_effect/against_effect/unknown` 分开；有效行为反例仍计入模式存在。一个 Case 同时最多属于一个活动模式。`mark_counterexample` 不改变成员身份。
 - `must_link` 和 `cannot_link` 对最终结果生效；按 must-link 连通分量处理 cannot-link。真正冲突会报错并要求审核；当前没有单独审核队列。Claim/实体、Case、Pattern 各阶段消费前应用对应反馈，统计和晋级在最终反馈后执行。
 - `QueryService` 支持 `get_baseline` 及 Pattern 状态、Case 主体筛选；MCP 支持输入处理、发现和读取。HTTP API 以 Pydantic DTO 导出 OpenAPI，前端不直接访问存储。错误通过非成功状态码返回可读信息。
-- HTTP 路由：`GET /api/health`；`GET/POST /api/documents`；`GET /api/documents/{id}`；`POST /api/process`；`GET /api/claims`；`GET /api/cases`、`GET /api/cases/{id}`；`POST /api/discover`；`GET /api/patterns`、`GET /api/patterns/{id}`；`POST /api/feedback`；`GET /api/evidence/{claim_id}`；`GET /api/search`。正文和 URL 可通过 HTTP 导入；文件上传及 CSV HTTP 接口尚未实现。
+- HTTP 路由和字段以运行服务生成的 `/docs`、`/openapi.json` 为准。正文和 URL 可通过 HTTP 导入；文件上传及 CSV HTTP 接口尚未实现。
 - 反馈 P0 包括原 §2.4 的操作、`set_origin_group`、`include_case`。`rename`、`retag`、`mark_case_counterexample`、`mark_case_irrelevant`、`mark_case_support` 分别映射到 `rename_pattern`、`retag_pattern`、`mark_counterexample`、`exclude_case`、`include_case`。
 
 

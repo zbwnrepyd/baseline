@@ -9,7 +9,7 @@
 3. `CONTRACTS.md`：类型、数据库与模块接口。
 4. `PARALLEL_PLAN.md` 和 `HANDOFF.md`：任务分工与交接模板。
 
-冲突优先级：用户最新明确要求 > `CONTRACTS.md` > `BASELINE_SPEC.md` > 模块实现习惯。
+冲突优先级：用户最新明确要求 > `CONTRACTS.md` > `BASELINE_SPEC.md` > 模块实现习惯。  
 根目录若还有 `REVISIONS.md`，说明它尚未合入，主 Agent 先把它合入上面三份文档再做别的。
 
 ## 业务不变量
@@ -30,7 +30,7 @@
 - 逐层可回溯：`tests/integration/test_api.py` 验证演示的案例到原文证据；`tests/unit/test_mcp_server.py` 验证 MCP 读取。它们不证明任意数据均已验证。
 - 重跑稳定：重复运行不改 ID，重抽不丢人工反馈。`tests/unit/test_review.py`、`tests/unit/test_review_cases.py` 和 `tests/unit/test_discovery.py` 覆盖部分场景；其余限制见 README。
 - 模型可替换：fixture 与 live 走同一条代码路径，换模型只改配置。当前共用抽取编排，但 live 配置来自进程环境变量，`.env` 不会自动加载；真实模型的验证范围见 `README.md`。
-- 单一业务服务：HTTP API、CLI、MCP 应只调用 `services/`；Web 前端只调用 HTTP API。CLI 当前也直接使用 Repository，尚未完全满足该目标。不要为了增加组件而增加复杂度。
+- 单一业务服务：HTTP API、CLI、MCP 应只调用 `services/`；Web 前端只调用 HTTP API。CLI 的初始化和待处理文档查询、HTTP 的案例草稿查询目前仍直接使用 Repository，尚未完全满足该目标。不要为了增加组件而增加复杂度。
 
 ## 工程风格
 
@@ -48,6 +48,7 @@
 - 子 Agent 只交付自己的模块和测试，不重新实现别人的模块。
 - 新任务基于当前主分支和现有契约拆分；共享契约先协调，再并行实现、逐步集成并更新现有 `ARCHITECTURE.md`。原始 Wave 计划仅供背景参考。
 - 每合入一个模块就跑一次测试，不等全部完成才第一次运行。
+- 真实样本验收需保留可查看的数据库，并在 README 说明入口和重启方法；临时库可用于自动测试，不作为用户可查看的交付结果。
 - 合理的技术选择自行决定，在 README 记一句理由。
 - 任务结束时按 `HANDOFF.md` 的模板写交接报告。
 

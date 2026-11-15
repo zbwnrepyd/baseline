@@ -8,6 +8,8 @@ flowchart LR
   CLI[CLI] --> Commands[CommandService]
   API --> Commands
   API --> Queries[QueryService]
+  API -. 案例草稿查询 .-> Store[(SQLite)]
+  CLI -. 初始化与待处理文档查询 .-> Store
   MCP[MCP] --> Queries
   MCP --> Commands
   Commands --> Ingest[导入 / 抽取]
@@ -26,7 +28,7 @@ flowchart LR
 2. 抽取器在同一轮输出带逐字引用的 Claim 和 Case 草稿。v3 提示词要求区分原文提及与 `resolved_name`、统一 Claim/草稿主体，并在证据支持时填写 Case 的背景和结果。最近一次抽取模式独立保存，不覆盖来源类型；旧记录的抽取模式为空。
 3. 人工上游反馈先重放，再解析主体和组装 Case；主体修正也可直接重组装而不调用模型。代词不注册为全局别名。原文锚点同时用于反馈匹配和同文档 Case 身份匹配；不再有当前有效草稿的旧 Case 退出列表，按 ID 保留历史。文档处理报告复用组装规则说明未形成 Case 的原因。
 4. 发现模块通过注入的向量提供者和复核器组合案例，保存机制一致性、行动证据、独立主体、独立来源四项实际晋级检查。来源提示只是候选值，只有经确认的 `origin_group_id` 贡献来源计数；Web 来源确认沿用反馈接口。人工模式反馈在发现时重放，再统计和晋级。
-5. Web 只通过 API 访问数据，Document、Claim、Case、Pattern/Baseline 为平级列表。所选对象与证据可并列保留，对象 URL 保存当前选择。CLI 和 MCP 使用相同服务层；MCP 支持输入并处理、全库发现、读取和批量取证。
+5. Web 只通过 API 访问数据，Document、Claim、Case、Pattern/Baseline 为平级列表。所选对象与证据可并列保留，对象 URL 保存当前选择。MCP 调用服务层，支持输入并处理、全库发现、读取和批量取证。CLI 的初始化和待处理文档查询、HTTP 的案例草稿查询仍直接使用 Repository，尚未完全收敛到服务层。
 6. 输入处理与发现是独立操作。处理或反馈使受影响的模式进入 `needs_recompute`；重新发现后再判定状态，`disputed` 单独表示争议或无法唯一确定后继。HTTP 部分分段失败保留处理报告和已保存产物。
 
 演示数据由 `src/baseline/services/demo.py` 显式提供：四份虚构资料使用固定输出、固定向量与模拟复核。Live 模式使用用户配置的兼容模型服务，向量模型为可选依赖。两者不会互相冒充；演示向量不接受未知文本。
