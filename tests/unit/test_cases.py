@@ -294,3 +294,80 @@ def test_same_draft_id_retains_case_history_when_subject_needs_correction(tmp_pa
                               "review_state": "auto"}},
     ))
     assert [case.id for case in repo.list_cases()] == [case_id]
+
+
+def test_reextraction_refreshes_existing_case_fields(tmp_path):
+    from baseline.cases import build_for_document
+    from baseline.resolve import resolve_document
+
+    repo = SQLiteRepository(tmp_path / "db")
+    doc, draft, claim = prepare(repo, "one", "2026-01")
+    draft.context, draft.target = "旧背景", "旧目标"
+    repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim], case_drafts=[draft]))
+    resolve_document(repo, doc.id)
+    case_id = build_for_document(repo, doc.id)[0]
+    draft.context, draft.target, draft.action = "新背景", None, "推出免费工具服务"
+    repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim], case_drafts=[draft]))
+    resolve_document(repo, doc.id)
+    assert build_for_document(repo, doc.id) == [case_id]
+    case = repo.get_case(case_id)
+    assert (case.context, case.target, case.action) == ("新背景", None, "推出免费工具服务")
+
+
+def test_reextraction_preserves_other_document_fields_and_evidence(tmp_path):
+    from baseline.cases import build_for_document
+    from baseline.resolve import resolve_document
+
+    repo = SQLiteRepository(tmp_path / "db")
+    one, draft, claim = prepare(repo, "one", "2026-01", origin="one")
+    two, other_draft, other_claim = prepare(repo, "two", "2026-01", origin="two")
+    other_draft.target = "开发者"
+    repo.save_extraction(ExtractionResult(document_id=two.id, claims=[other_claim], case_drafts=[other_draft]))
+    for doc in (one, two):
+        resolve_document(repo, doc.id)
+    case_id = build_for_document(repo, one.id)[0]
+    assert build_for_document(repo, two.id) == [case_id]
+    draft.context = "更新背景"
+    repo.save_extraction(ExtractionResult(document_id=one.id, claims=[claim], case_drafts=[draft]))
+    resolve_document(repo, one.id)
+    assert build_for_document(repo, one.id) == [case_id]
+    case = repo.get_case(case_id)
+    assert case.context == "更新背景"
+    assert case.target == "开发者"
+    assert len(case.action_claim_ids) == 2
+    assert case.source_origin_ids == ["one", "two"]
+
+
+def test_forecast_opinion_and_hypothesis_are_not_case_actions(tmp_path):
+    from baseline.cases import build_for_document, unbuilt_cases
+    from baseline.resolve import resolve_document
+
+    for modality in ("forecast", "opinion", "hypothesis"):
+        repo = SQLiteRepository(tmp_path / modality)
+        doc, draft, claim = prepare(repo, modality, "2026-01")
+        claim.modality = modality
+        repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim], case_drafts=[draft]))
+        resolve_document(repo, doc.id)
+        assert build_for_document(repo, doc.id) == []
+        assert unbuilt_cases(repo, doc.id)[0].reason
+        assert len(repo.list_claims(doc.id)) == 1
+
+
+def test_reextracting_one_shared_case_as_forecast_removes_its_action_evidence(tmp_path):
+    from baseline.cases import build_for_document
+    from baseline.resolve import resolve_document
+
+    repo = SQLiteRepository(tmp_path / "db")
+    one, draft, claim = prepare(repo, "one", "2026-01", origin="one")
+    two, _, _ = prepare(repo, "two", "2026-01", origin="two")
+    for doc in (one, two):
+        resolve_document(repo, doc.id)
+    case_id = build_for_document(repo, one.id)[0]
+    assert build_for_document(repo, two.id) == [case_id]
+    claim.modality = "forecast"
+    repo.save_extraction(ExtractionResult(document_id=one.id, claims=[claim], case_drafts=[draft]))
+    resolve_document(repo, one.id)
+    assert build_for_document(repo, one.id) == []
+    case = repo.get_case(case_id)
+    assert case.action_claim_ids == [repo.list_claims(two.id)[0].id]
+    assert case.source_origin_ids == ["two"]

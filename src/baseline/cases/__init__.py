@@ -113,6 +113,9 @@ def _draft_actions(
         if claim.review_state != "auto":
             reasons.append("行动陈述待修正，请检查主体和原文引句。")
             continue
+        if claim.modality not in ("observed", "reported"):
+            reasons.append("行动陈述是观点、预测或假设，不能作为已发生行动。")
+            continue
         entity = entities.get(claim.subject.entity_id)
         names = {claim.subject.text, claim.subject.resolved_name}
         if entity:
@@ -239,12 +242,10 @@ def build_for_document(repo: Repository, document_id: str) -> list[str]:
                               outcome_summary=draft.outcome_summary, pattern_text=draft.pattern_text)
         case.status = "active"
         case.superseded_by = None
-        for field in ("time_start", "time_end", "problem", "target", "mechanism_text", "context",
-                      "outcome_summary", "pattern_text"):
-            if not getattr(case, field) and getattr(draft, field):
-                setattr(case, field, getattr(draft, field))
         for ref, claim in refs:
             if claim is None or claim.document_id != document_id or claim.review_state != "auto":
+                continue
+            if ref.role == "action" and claim not in actions:
                 continue
             field = f"{ref.role}_claim_ids"
             values = getattr(case, field)
@@ -258,4 +259,38 @@ def build_for_document(repo: Repository, document_id: str) -> list[str]:
         if case.id not in result:
             result.append(case.id)
     retire_unbound_cases(repo, document_id, invalid_draft_ids=invalid_draft_ids)
+    affected = set(result) | {stored.case_id for stored in repo.list_case_drafts(
+        document_id, include_inactive=True) if stored.case_id}
+    for case_id in affected:
+        case = repo.get_case(case_id)
+        if case is None or case.status != "active":
+            continue
+        valid = []
+        for doc in repo.list_documents():
+            overrides = subject_overrides if doc.id == document_id else _subject_overrides(repo, doc.id)
+            for stored in repo.list_case_drafts(doc.id):
+                if stored.case_id != case_id:
+                    continue
+                actions, reason = _draft_actions(repo, doc, stored, entities, aliases, overrides)
+                if not reason:
+                    valid.append((stored, {claim.id for claim in actions}))
+        if not valid:
+            continue
+        valid.sort(key=lambda item: item[0].document_id != document_id)
+        for field in ("time_start", "time_end", "problem", "action", "target", "mechanism_text",
+                      "context", "outcome_summary", "pattern_text"):
+            values = [getattr(stored.draft, field) for stored, _ in valid]
+            setattr(case, field, next((value for value in values if value), values[0]))
+        for role in ("action", "context", "outcome", "counter"):
+            ids = []
+            for stored, action_ids in valid:
+                for ref in stored.claim_refs:
+                    claim = repo.get_claim(ref.claim_id)
+                    if (ref.role == role and claim is not None and claim.review_state == "auto"
+                            and (role != "action" or ref.claim_id in action_ids)
+                            and ref.claim_id not in ids):
+                        ids.append(ref.claim_id)
+            setattr(case, f"{role}_claim_ids", ids)
+        _refresh_origins(repo, case)
+        repo.save_case(case)
     return result
