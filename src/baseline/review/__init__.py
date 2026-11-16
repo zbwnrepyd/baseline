@@ -88,11 +88,21 @@ def _write_upstream(repo: Repository, feedback: FeedbackDTO, prepared) -> None:
         repo.save_claim(prepared)
 
 
-def replay_upstream_feedback(repo: Repository) -> None:
+def replay_upstream_feedback(repo: Repository, document_id: str | None = None) -> None:
     """Reapply human edits after extraction and before downstream case construction."""
     resolved_ids = {}
     for feedback in sorted(repo.list_feedback(), key=lambda item: (item.created_at, item.id)):
         if feedback.operation in UPSTREAM_OPERATIONS:
+            if document_id is not None:
+                if feedback.target_type == "document":
+                    if feedback.target_id != document_id:
+                        continue
+                elif feedback.target_type == "claim":
+                    anchor = feedback.payload.get("_claim_anchor") or {}
+                    old = repo.get_claim(feedback.target_id)
+                    owner = anchor.get("document_id") or (old.document_id if old else None)
+                    if owner != document_id:
+                        continue
             if feedback.target_type == "claim":
                 old_id = feedback.target_id
                 if old_id not in resolved_ids:
