@@ -32,6 +32,7 @@ export type Claim = {
   object: EntityRef
   event_time: string | null
   modality: string
+  event_status?: 'actual' | 'planned' | 'negated' | 'uncertain' | null
   claim_kind: string
   qualifiers: Record<string, unknown>
   causal_relation: string
@@ -69,6 +70,18 @@ export type Pattern = {
   id: string
   name: string
   summary: string
+  statement?: { actor: string; action: string; target: string | null; text: string } | null
+  witnesses?: {
+    case_id: string
+    claim_id: string
+    document_id: string
+    subject_entity_id: string
+    subject_name: string
+    subject_kind: string
+    predicate: string
+    object_text: string
+    evidence_quote: string
+  }[]
   mechanism: string
   conditions: string[]
   generated_tags: string[]

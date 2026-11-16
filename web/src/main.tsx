@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { collectPages, ensureProcessSuccess, formatApiError } from './api-result.mjs'
-import { caseClaimGroups, caseIncludesClaim, confirmedOrigins, entityName, originalMention, originLabel, promotionCheckText, promotionMissing, selectDetail, statusLabel, detailLocationFromSearch, detailLocationSearch, isFixtureDocument, extractionModeLabel } from './view-model.mjs'
+import { caseClaimGroups, caseIncludesClaim, confirmedOrigins, currentPatterns, entityName, eventStatusLabel, originalMention, originLabel, patternNeedsDiscovery, patternSubjects, patternText, promotionCheckText, promotionMissing, selectDetail, statusLabel, detailLocationFromSearch, detailLocationSearch, isFixtureDocument, extractionModeLabel } from './view-model.mjs'
 import type { Case, Claim, DetailRoute, Doc, DocumentProcessing, EntityRef, Evidence, Page, Pattern, ProcessResult } from './types'
 import './style.css'
 
@@ -9,7 +9,7 @@ const pages: { id: Page; name: string; explanation: string }[] = [
   { id: 'documents', name: '文档 Document', explanation: '导入文章，保留原文与来源。' },
   { id: 'claims', name: 'Claim', explanation: '来源作出的陈述，以主体、关系、对象和原文引句保存。' },
   { id: 'cases', name: 'Case', explanation: '某主体采取的一项行动，分别关联背景、结果与反面证据。' },
-  { id: 'patterns', name: 'Pattern / Baseline', explanation: '全库模式：从全部 Case 归纳，满足证据门槛后成为 Baseline。' },
+  { id: 'patterns', name: 'Pattern / Baseline', explanation: '从有证据的行动陈述归纳重复做法，保留具体主体和原文；满足门槛后成为 Baseline。' },
 ]
 const labels: Record<string, string> = {
   pending: '待处理', processed: '已处理', failed: '处理失败', candidate: '候选', active: 'Baseline',
@@ -67,6 +67,7 @@ function App() {
   const [processing, setProcessing] = useState<DocumentProcessing | null>(null)
   const [documentCases, setDocumentCases] = useState<Case[]>([])
   const [detailCase, setDetailCase] = useState<Case | null>(null)
+  const [detailClaim, setDetailClaim] = useState<Claim | null>(null)
   const [detailPattern, setDetailPattern] = useState<Pattern | null>(null)
   const [patternCases, setPatternCases] = useState<Case[]>([])
   const [evidence, setEvidence] = useState<{ id: string; value: Evidence } | null>(null)
@@ -133,7 +134,8 @@ function App() {
         const related = await Promise.all(item.case_links.map(link => api<Case>(pathFor('cases', link.case_id))))
         if (!cancelled) { setDetailPattern(item); setPatternCases(related) }
       } else {
-        const result = await api<Evidence>(pathFor('evidence', route.id)); if (!cancelled) setEvidence({ id: route.id, value: result })
+        const [claim, result] = await Promise.all([api<Claim>(pathFor('claims', route.id)), api<Evidence>(pathFor('evidence', route.id))])
+        if (!cancelled) { setDetailClaim(claim); setEvidence({ id: route.id, value: result }) }
       }
     }
     void Promise.all(routes.map(load)).catch(error => { if (!cancelled) setError(message(error)) }).finally(() => { if (!cancelled) setDetailLoading(false) })
@@ -153,16 +155,17 @@ function App() {
   }
   const docById = (id: string) => docs.find(doc => doc.id === id)
   const caseById = (id: string) => cases.find(item => item.id === id)
-  const claimById = (id: string) => claims.find(item => item.id === id)
+  const claimById = (id: string) => claims.find(item => item.id === id) ?? (detailClaim?.id === id ? detailClaim : undefined)
   const claimTitle = (claim: Claim) => `${entityName(claim.subject)} ${claim.predicate} ${entityName(claim.object)}`
   const relatedCases = (claimId: string) => cases.filter(item => caseIncludesClaim(item, claimId))
-  const counts: Record<Page, number> = { documents: docs.length, claims: claims.length, cases: cases.length, patterns: patterns.length }
+  const visiblePatterns = currentPatterns(patterns)
+  const counts: Record<Page, number> = { documents: docs.length, claims: claims.length, cases: cases.length, patterns: visiblePatterns.length }
   const currentPage = pages.find(item => item.id === page)!
   const matches = (...values: (string | null | undefined)[]) => values.join(' ').toLocaleLowerCase().includes(keywords[page].trim().toLocaleLowerCase())
   const filteredDocs = docs.filter(doc => matches(doc.title, doc.source_url))
   const filteredClaims = claims.filter(claim => (!filterDoc || claim.document_id === filterDoc) && matches(entityName(claim.subject), claim.subject.text, claim.predicate, entityName(claim.object), claim.evidence.quote))
   const filteredCases = cases.filter(item => matches(item.subject_name, item.action, item.target, item.outcome_summary))
-  const filteredPatterns = patterns.filter(item => matches(item.name, item.summary, ...item.generated_tags))
+  const filteredPatterns = visiblePatterns.filter(item => matches(patternText(item), item.name, item.statement?.actor, item.summary, ...patternSubjects(item), ...item.generated_tags))
 
   function ClaimLinks({ ids }: { ids: string[] }) {
     return <ul className="linked-list">{ids.map(id => {
@@ -174,7 +177,7 @@ function App() {
     return <div className="table-wrap case-links"><table><thead><tr><th>主体</th><th>行动</th></tr></thead><tbody>{items.map(item => <tr key={item.id}><td><button className="link" onClick={() => openDetail('case', item.id)}>{item.subject_name || '主体待确认'}</button></td><td>{item.action}</td></tr>)}</tbody></table></div>
   }
   function PatternChecks({ item }: { item: Pattern }) {
-    return <section className="detail-section"><h3>Baseline 晋级条件</h3>{item.status === 'needs_recompute' ? <p className="muted">待重新计算</p> : item.promotion_checks?.length ? <ul className="checks">{item.promotion_checks.map(check => <li key={check.key}><span className={check.passed ? 'check-pass' : 'check-fail'}>{check.passed ? '已满足' : '未满足'}</span><span>{promotionCheckText(check)}</span></li>)}</ul> : <p className="muted">请重新计算，读取晋级条件。</p>}</section>
+    return <section className="detail-section"><h3>Baseline 晋级条件</h3>{patternNeedsDiscovery(item) ? <p className="muted">需重新发现，生成带主体及证据绑定的模式。</p> : item.status === 'needs_recompute' ? <p className="muted">待重新计算</p> : item.promotion_checks?.length ? <ul className="checks">{item.promotion_checks.map(check => <li key={check.key}><span className={check.passed ? 'check-pass' : 'check-fail'}>{check.passed ? '已满足' : '未满足'}</span><span>{promotionCheckText(check)}</span></li>)}</ul> : <p className="muted">请重新计算，读取晋级条件。</p>}</section>
   }
 
   return <div className="app">
@@ -200,19 +203,20 @@ function App() {
         {!filteredDocs.length && <Empty>{docs.length ? '没有匹配的文档。' : health ? '暂无文档。导入正文或链接后开始处理。' : '后端未连接。'}</Empty>}
       </>}
       {page === 'claims' && <>
-        <div className="table-wrap"><table><thead><tr><th>主体</th><th>关系</th><th>对象</th><th>时间</th><th>来源</th><th>原文证据</th></tr></thead><tbody>{filteredClaims.map(claim => <tr key={claim.id}><td><button className="link" onClick={() => openDetail('claim', claim.id)}><EntityName value={claim.subject} /></button>{claim.review_state === 'needs_review' && <Badge value="needs_review" />}</td><td>{claim.predicate}</td><td><EntityName value={claim.object} /></td><td className="nowrap">{claim.event_time || '—'}</td><td><button className="link secondary-link" onClick={() => openDetail('document', claim.document_id, claim.id)}>{docById(claim.document_id)?.title ?? '来源文档'}</button></td><td className="quote-cell"><button className="link quote-link" onClick={() => openDetail('claim', claim.id)}>{claim.evidence.quote}</button></td></tr>)}</tbody></table></div>
+        <div className="table-wrap"><table><thead><tr><th>主体</th><th>关系</th><th>对象</th><th>陈述方式 / 事件状态</th><th>时间</th><th>来源</th><th>原文证据</th></tr></thead><tbody>{filteredClaims.map(claim => <tr key={claim.id}><td><button className="link" onClick={() => openDetail('claim', claim.id)}><EntityName value={claim.subject} /></button>{claim.review_state === 'needs_review' && <Badge value="needs_review" />}</td><td>{claim.predicate}</td><td><EntityName value={claim.object} /></td><td>{label(claim.modality)}<small>{eventStatusLabel(claim.event_status)}</small></td><td className="nowrap">{claim.event_time || '—'}</td><td><button className="link secondary-link" onClick={() => openDetail('document', claim.document_id, claim.id)}>{docById(claim.document_id)?.title ?? '来源文档'}</button></td><td className="quote-cell"><button className="link quote-link" onClick={() => openDetail('claim', claim.id)}>{claim.evidence.quote}</button></td></tr>)}</tbody></table></div>
         {!filteredClaims.length && <Empty>{claims.length ? '没有匹配的 Claim。' : '处理文档后，可在这里查看来源陈述。'}</Empty>}
       </>}
       {page === 'cases' && <>
         <div className="table-wrap"><table><thead><tr><th>主体</th><th>行动</th><th>对象</th><th>结果</th><th>核对</th><th>Pattern</th></tr></thead><tbody>{filteredCases.map(item => {
-          const linkedPatterns = patterns.filter(pattern => pattern.case_links.some(link => link.case_id === item.id && link.membership === 'member'))
-          return <tr key={item.id}><td><button className="link" onClick={() => openDetail('case', item.id)}>{item.subject_name || '主体待确认'}</button></td><td>{item.action}</td><td>{item.target || '—'}</td><td>{item.outcome_summary || <span className="muted">未记录</span>}</td><td>{item.review_state === 'needs_review' ? <Badge value="needs_review" /> : '—'}</td><td>{linkedPatterns.length ? linkedPatterns.map(pattern => <button className="link block-link" key={pattern.id} onClick={() => openDetail('pattern', pattern.id)}>{pattern.name}</button>) : <span className="muted">未归类</span>}</td></tr>
+          const linkedPatterns = visiblePatterns.filter(pattern => pattern.case_links.some(link => link.case_id === item.id && link.membership === 'member'))
+          return <tr key={item.id}><td><button className="link" onClick={() => openDetail('case', item.id)}>{item.subject_name || '主体待确认'}</button></td><td>{item.action}</td><td>{item.target || '—'}</td><td>{item.outcome_summary || <span className="muted">未记录</span>}</td><td>{item.review_state === 'needs_review' ? <Badge value="needs_review" /> : '—'}</td><td>{linkedPatterns.length ? linkedPatterns.map(pattern => <button className="link block-link" key={pattern.id} onClick={() => openDetail('pattern', pattern.id)}>{patternText(pattern)}{patternNeedsDiscovery(pattern) && <small>需重新发现</small>}</button>) : <span className="muted">未归类</span>}</td></tr>
         })}</tbody></table></div>
         {!filteredCases.length && <Empty>{cases.length ? '没有匹配的 Case。' : '暂无 Case。文档处理后，具有主体和行动的草稿会组装为 Case。'}</Empty>}
       </>}
       {page === 'patterns' && <>
-        <div className="table-wrap"><table><thead><tr><th>模式名称</th><th>状态</th><th>案例</th><th>独立主体</th><th>独立来源</th><th>晋级缺项</th></tr></thead><tbody>{filteredPatterns.map(item => <tr key={item.id}><td><button className="link" onClick={() => openDetail('pattern', item.id)}>{item.name}</button></td><td><Badge value={item.status} /></td><td>{item.case_links.filter(link => link.membership === 'member').length}</td><td>{item.stats.distinct_primary_entities}</td><td>{item.stats.distinct_origin_groups}</td><td>{promotionMissing(item)}</td></tr>)}</tbody></table></div>
-        {!filteredPatterns.length && <Empty>{patterns.length ? '没有匹配的 Pattern。' : '暂无 Pattern。已有 Case 后，运行发现模式。'}</Empty>}
+        <div className="table-wrap"><table><thead><tr><th>模式陈述</th><th>主体角色</th><th>证据主体</th><th>状态</th><th>案例</th><th>独立主体</th><th>独立来源</th><th>晋级缺项</th></tr></thead><tbody>{filteredPatterns.map(item => <tr key={item.id}><td><button className="link" onClick={() => openDetail('pattern', item.id)}>{patternText(item)}</button>{item.statement && <small>{item.name}</small>}</td><td>{item.statement?.actor || '需重新发现'}</td><td>{patternSubjects(item).join('、') || '未绑定'}</td><td>{patternNeedsDiscovery(item) ? <span className="muted">需重新发现</span> : <Badge value={item.status} />}</td><td>{item.case_links.filter(link => link.membership === 'member').length}</td><td>{item.stats.distinct_primary_entities}</td><td>{item.stats.distinct_origin_groups}</td><td>{patternNeedsDiscovery(item) ? '需重新发现' : promotionMissing(item)}</td></tr>)}</tbody></table></div>
+        {!filteredPatterns.length && <Empty>{visiblePatterns.length ? '没有匹配的 Pattern。' : '暂无当前 Pattern。已有 Case 后，运行发现模式。'}</Empty>}
+        {patterns.length > visiblePatterns.length && <p className="hint">已隐藏 {patterns.length - visiblePatterns.length} 个已替代或归档记录，可通过关联 Case 的详情查看历史。</p>}
       </>}
     {routes.length > 0 && <section className="detail-grid" aria-label="已选对象与证据">{routes.map(route => {
       const selectedClaim = route.kind === 'claim' ? claimById(route.id) : null
@@ -227,11 +231,11 @@ function App() {
         {processing && <section className="detail-section"><h3>处理产物</h3><p>{processing.claim_count} 条 Claim · {processing.case_draft_count} 个行动草稿 → {processing.case_count} 个 Case</p>{processing.unbuilt_cases.length > 0 && <div className="unbuilt"><h4>{processing.unbuilt_cases.length} 个草稿未组装为 Case</h4>{processing.unbuilt_cases.map(draft => <div key={draft.draft_id}><p><strong>{draft.subject_text}</strong> · {draft.action}</p><p className="error-text">{draft.reason}</p><ClaimLinks ids={draft.claim_ids} /></div>)}</div>}</section>}
         <OriginEditor key={detailDoc.id} doc={detailDoc} docs={docs} busy={busy} save={value => action(() => post('/feedback', { target_type: 'document', target_id: detailDoc.id, operation: 'set_origin_group', payload: { origin_group_id: value } }), '来源确认已保存，请重新计算模式。')} />
         {!!processing?.case_ids.length && <section className="detail-section"><h3>本篇 Case（{processing.case_count}）</h3><CaseLinks items={documentCases} /></section>}
-        {claims.some(claim => claim.document_id === detailDoc.id) && <section className="detail-section"><h3>本篇 Claim（{processing?.claim_count ?? claims.filter(claim => claim.document_id === detailDoc.id).length}）</h3><button onClick={() => { setFilterDoc(detailDoc.id); setPage('claims') }}>在列表中查看本篇 Claim</button><div className="table-wrap document-claims"><table><thead><tr><th>主体</th><th>关系</th><th>对象</th><th>原文</th></tr></thead><tbody>{claims.filter(claim => claim.document_id === detailDoc.id).map(claim => <tr key={claim.id}><td><button className="link" onClick={() => openDetail('claim', claim.id)}><EntityName value={claim.subject} /></button></td><td>{claim.predicate}</td><td><EntityName value={claim.object} /></td><td><button className="link quote-link" onClick={() => openDetail('claim', claim.id)}>{claim.evidence.quote}</button></td></tr>)}</tbody></table></div></section>}
+        {claims.some(claim => claim.document_id === detailDoc.id) && <section className="detail-section"><h3>本篇 Claim（{processing?.claim_count ?? claims.filter(claim => claim.document_id === detailDoc.id).length}）</h3><button onClick={() => { setFilterDoc(detailDoc.id); setPage('claims') }}>在列表中查看本篇 Claim</button><div className="table-wrap document-claims"><table><thead><tr><th>主体</th><th>关系</th><th>对象</th><th>陈述方式 / 事件状态</th><th>原文</th></tr></thead><tbody>{claims.filter(claim => claim.document_id === detailDoc.id).map(claim => <tr key={claim.id}><td><button className="link" onClick={() => openDetail('claim', claim.id)}><EntityName value={claim.subject} /></button></td><td>{claim.predicate}</td><td><EntityName value={claim.object} /></td><td>{label(claim.modality)}<small>{eventStatusLabel(claim.event_status)}</small></td><td><button className="link quote-link" onClick={() => openDetail('claim', claim.id)}>{claim.evidence.quote}</button></td></tr>)}</tbody></table></div></section>}
         {!route.claimId && <section className="detail-section"><h3>原文</h3><OriginalText text={detailDoc.normalized_text || detailDoc.raw_text} /></section>}
       </>}
       {selectedClaim && <>
-        <h2>{claimTitle(selectedClaim)}</h2><div className="detail-meta"><Badge value={selectedClaim.review_state} /><span>{label(selectedClaim.modality)}</span>{selectedClaim.event_time && <span>{selectedClaim.event_time}</span>}</div>
+        <h2>{claimTitle(selectedClaim)}</h2><div className="detail-meta"><Badge value={selectedClaim.review_state} /><span>陈述方式：{label(selectedClaim.modality)}</span><span>事件状态：{eventStatusLabel(selectedClaim.event_status)}</span>{selectedClaim.event_time && <span>{selectedClaim.event_time}</span>}</div>
         <section className="detail-section"><h3>原文引句</h3><blockquote className="evidence-quote">{selectedClaim.evidence.quote}</blockquote><button className="link" onClick={() => openDetail('document', selectedClaim.document_id, selectedClaim.id)}>查看原文 · {docById(selectedClaim.document_id)?.title ?? '来源文档'}</button></section>
         <SubjectEditor key={selectedClaim.id} claim={selectedClaim} busy={busy} save={name => action(() => post('/feedback', { target_type: 'claim', target_id: selectedClaim.id, operation: 'correct_claim', payload: { changes: { subject: { ...selectedClaim.subject, entity_id: null, resolved_name: name }, review_state: 'auto' } } }), '主体修正已保存，并已重新解析、组装相关 Case。请重新计算模式。')} />
         {evidence?.id === selectedClaim.id && evidence.value.context && <Detail title="上下文" text={evidence.value.context} />}
@@ -244,12 +248,21 @@ function App() {
         <h2>{detailCase.subject_name || '主体待确认'}</h2>{detailCase.review_state === 'needs_review' && <Badge value="needs_review" />}
         <Detail title="时间" text={[detailCase.time_start, detailCase.time_end].filter(Boolean).join(' 至 ')} /><Detail title="行动" text={detailCase.action} /><Detail title="对象" text={detailCase.target} /><Detail title="问题" text={detailCase.problem} /><Detail title="解释" note="可能原因" text={detailCase.mechanism_text} /><Detail title="背景" text={detailCase.context} /><Detail title="结果" text={detailCase.outcome_summary} />
         {caseClaimGroups(detailCase).map(group => <section className="detail-section" key={group.role}><h3>{group.label}（{group.ids.length}）</h3><ClaimLinks ids={group.ids} /></section>)}
-        {patterns.some(item => item.case_links.some(link => link.case_id === detailCase.id)) && <section className="detail-section"><h3>关联 Pattern</h3><ul className="linked-list">{patterns.filter(item => item.case_links.some(link => link.case_id === detailCase.id)).map(item => <li key={item.id}><button className="link" onClick={() => openDetail('pattern', item.id)}>{item.name}</button> <Badge value={item.case_links.find(link => link.case_id === detailCase.id)!.membership} /></li>)}</ul></section>}
+        {patterns.some(item => item.case_links.some(link => link.case_id === detailCase.id)) && <section className="detail-section"><h3>关联 Pattern</h3><ul className="linked-list">{patterns.filter(item => item.case_links.some(link => link.case_id === detailCase.id)).map(item => <li key={item.id}><button className="link" onClick={() => openDetail('pattern', item.id)}>{patternText(item)}{patternNeedsDiscovery(item) && <small>需重新发现</small>}</button> {!patternNeedsDiscovery(item) && <Badge value={item.status} />} <Badge value={item.case_links.find(link => link.case_id === detailCase.id)!.membership} /></li>)}</ul></section>}
       </>}
       {route.kind === 'pattern' && detailPattern?.id === route.id && <>
-        <h2>{detailPattern.name}</h2><div className="detail-meta"><Badge value={detailPattern.status} /><Badge value={detailPattern.evidence_level} /><span>版本 {detailPattern.version}</span></div>
-        <Detail title="概述" text={detailPattern.summary} /><Detail title="解释" note="可能原因" text={detailPattern.mechanism} /><Detail title="适用条件" text={detailPattern.conditions.filter(Boolean).join('；')} /><Detail title="标签" text={detailPattern.generated_tags.filter(Boolean).join('、')} />
-        <section className="detail-section"><h3>证据计数{detailPattern.status === 'needs_recompute' && <small>上次计算结果</small>}</h3><p>{detailPattern.stats.distinct_primary_entities} 个独立主体 · {detailPattern.stats.distinct_origin_groups} 组独立来源</p><p className="hint">{detailPattern.stats.cases_with_observed_outcomes} 个 Case 有结果 · {detailPattern.stats.cases_without_outcomes} 个无结果</p></section>
+        <h2>{patternText(detailPattern)}</h2><div className="detail-meta">{patternNeedsDiscovery(detailPattern) ? <span className="muted">需重新发现</span> : <><Badge value={detailPattern.status} /><Badge value={detailPattern.evidence_level} /></>}<span>版本 {detailPattern.version}</span></div>
+        {detailPattern.statement ? <>
+          <Detail title="模式名称" text={detailPattern.name} />
+          <section className="detail-section"><h3>模式结构</h3><dl className="qualifiers"><dt>主体角色</dt><dd>{detailPattern.statement.actor}</dd><dt>行动</dt><dd>{detailPattern.statement.action}</dd><dt>对象</dt><dd>{detailPattern.statement.target || '未限定'}</dd></dl></section>
+        </> : <p className="hint">该记录尚无带主体及证据绑定的模式陈述，需重新发现。以下内容为历史计算结果。</p>}
+        <Detail title={patternNeedsDiscovery(detailPattern) ? '历史概述' : '概述'} text={detailPattern.summary} /><Detail title={patternNeedsDiscovery(detailPattern) ? '历史解释' : '解释'} note="可能原因" text={detailPattern.mechanism} /><Detail title="适用条件" text={detailPattern.conditions.filter(Boolean).join('；')} /><Detail title="标签" text={detailPattern.generated_tags.filter(Boolean).join('、')} />
+        <section className="detail-section"><h3>模式行动证据</h3><p>{patternSubjects(detailPattern).join('、') || '尚未绑定具体主体与原文证据。'}</p><ul className="linked-list">{(detailPattern.witnesses ?? []).map(witness => <li key={`${witness.case_id}:${witness.claim_id}`}>
+          <button className="link" onClick={() => openDetail('claim', witness.claim_id)}>{witness.subject_name} · {witness.predicate} · {witness.object_text}</button>
+          <blockquote>{witness.evidence_quote}</blockquote>
+          <small><button className="link" onClick={() => openDetail('case', witness.case_id)}>查看 Case</button> · <button className="link" onClick={() => openDetail('document', witness.document_id, witness.claim_id)}>{docById(witness.document_id)?.title ?? '查看来源文档'}</button></small>
+        </li>)}</ul></section>
+        <section className="detail-section"><h3>证据计数{(patternNeedsDiscovery(detailPattern) || detailPattern.status === 'needs_recompute') && <small>上次计算结果</small>}</h3><p>{detailPattern.stats.distinct_primary_entities} 个独立主体 · {detailPattern.stats.distinct_origin_groups} 组独立来源</p><p className="hint">{detailPattern.stats.cases_with_observed_outcomes} 个 Case 有结果 · {detailPattern.stats.cases_without_outcomes} 个无结果</p></section>
         <PatternChecks item={detailPattern} />
         <section className="detail-section"><h3>关联 Case</h3><p className="hint">是否属于模式与效果评价分别保存。效果反例仍可属于模式。</p><div className="table-wrap"><table><thead><tr><th>主体</th><th>行动</th><th>归属</th><th>效果</th><th>反馈</th></tr></thead><tbody>{detailPattern.case_links.map(link => {
           const item = patternCases.find(item => item.id === link.case_id) ?? caseById(link.case_id)
