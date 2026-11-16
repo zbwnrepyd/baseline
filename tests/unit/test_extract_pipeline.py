@@ -16,6 +16,7 @@ def payload(quote):
                 "subject": {"text": "甲"},
                 "predicate": "推出",
                 "object": {"text": "工具"},
+                "event_status": "actual",
                 "evidence": {"quote": quote},
             }
         ],
@@ -47,6 +48,107 @@ def test_live_retries_invalid_json_then_maps_segment_offsets_and_indices():
     result = extractor.extract("doc", text)
     assert [c.evidence.start for c in result.claims] == [0, 8]
     assert [d.claim_refs[0].claim_index for d in result.case_drafts] == [0, 1]
+
+
+def test_live_retries_multi_action_draft_and_preserves_separate_event_times():
+    text = "2020年甲公司推出工具。2026年甲公司收购乙公司。"
+    claims = [
+        {
+            "subject": {"text": "甲公司", "kind": "company"},
+            "predicate": "推出",
+            "object": {"text": "工具", "kind": "product"},
+            "claim_kind": "event",
+            "modality": "reported",
+            "event_status": "actual",
+            "event_time": "2020",
+            "evidence": {"quote": "2020年甲公司推出工具。"},
+        },
+        {
+            "subject": {"text": "甲公司", "kind": "company"},
+            "predicate": "收购",
+            "object": {"text": "乙公司", "kind": "company"},
+            "claim_kind": "event",
+            "modality": "reported",
+            "event_status": "actual",
+            "event_time": "2026",
+            "evidence": {"quote": "2026年甲公司收购乙公司。"},
+        },
+    ]
+    invalid = {
+        "claims": claims,
+        "case_drafts": [
+            {
+                "subject_text": "甲公司",
+                "action": "推出工具后收购乙公司",
+                "claim_refs": [
+                    {"claim_index": 0, "role": "action"},
+                    {"claim_index": 1, "role": "action"},
+                ],
+            }
+        ],
+    }
+    corrected = {
+        "claims": claims,
+        "case_drafts": [
+            {
+                "subject_text": "甲公司",
+                "action": "推出工具",
+                "time_start": "2020",
+                "claim_refs": [{"claim_index": 0, "role": "action"}],
+            },
+            {
+                "subject_text": "甲公司",
+                "action": "收购乙公司",
+                "time_start": "2026",
+                "claim_refs": [{"claim_index": 1, "role": "action"}],
+            },
+        ],
+    }
+    requests = []
+
+    def handle(request):
+        requests.append(json.loads(request.content))
+        output = invalid if len(requests) == 1 else corrected
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": json.dumps(output)}}]}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        result = CompatibleExtractor(
+            base_url="https://example.test/v1", model="model", client=client
+        ).extract("doc", text)
+
+    assert len(requests) == 2
+    assert "exactly one action claim" in requests[1]["messages"][-1]["content"]
+    assert result.errors == []
+    assert [draft.time_start for draft in result.case_drafts] == ["2020", "2026"]
+    assert [draft.claim_refs[0].claim_index for draft in result.case_drafts] == [0, 1]
+    assert [claim.event_time for claim in result.claims] == ["2020", "2026"]
+
+
+def test_invalid_atomic_draft_keeps_document_retryable(tmp_path):
+    repo = SQLiteRepository(tmp_path / "db.sqlite")
+    doc = import_text(repo, "报道", "甲推出工具。")
+    invalid = payload("甲推出工具")
+    invalid["case_drafts"][0]["claim_refs"].append({"claim_index": 0, "role": "action"})
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200, json={"choices": [{"message": {"content": json.dumps(invalid)}}]}
+            )
+        )
+    ) as client:
+        result = extract_document(
+            repo,
+            doc.id,
+            CompatibleExtractor(base_url="https://example.test/v1", model="model", client=client),
+        )
+
+    assert len(result.errors) == 1
+    assert "exactly one action claim" in result.errors[0].message
+    assert result.case_drafts == []
+    assert repo.get_document(doc.id).status == "failed"
+    assert repo.list_case_drafts(doc.id) == []
 
 
 def test_fixture_results_and_failure_status_can_retry(tmp_path):

@@ -1,7 +1,7 @@
 import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -99,8 +99,19 @@ class SQLiteRepository:
                     model_id TEXT NOT NULL, content_hash TEXT NOT NULL, vector_blob BLOB NOT NULL,
                     PRIMARY KEY(object_type, object_id, model_id)
                 );
+                CREATE TABLE IF NOT EXISTS discovery_revision (
+                    id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL
+                );
+                INSERT OR IGNORE INTO discovery_revision(id, revision) VALUES (1, 0);
                 """
             )
+            for table in ("documents", "claims", "cases", "feedback", "patterns"):
+                for action in ("INSERT", "UPDATE", "DELETE"):
+                    db.execute(
+                        f"CREATE TRIGGER IF NOT EXISTS rev_{table}_{action.lower()} "
+                        f"AFTER {action} ON {table} BEGIN "
+                        "UPDATE discovery_revision SET revision = revision + 1 WHERE id = 1; END"
+                    )
 
     def save_document(self, document: DocumentDTO) -> DocumentDTO:
         with self._session() as db:
@@ -329,22 +340,40 @@ class SQLiteRepository:
         return [case for case in self._list("cases", CaseDTO) if case.status == "active"]
 
     def save_pattern(self, pattern: PatternDTO) -> None:
+        self.save_patterns([pattern])
+
+    def discovery_revision(self) -> int:
         with self._session() as db:
+            return db.execute("SELECT revision FROM discovery_revision WHERE id = 1").fetchone()[0]
+
+    def save_patterns(
+        self, patterns: Sequence[PatternDTO], *, expected_revision: int | None = None
+    ) -> None:
+        with self._session() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT revision FROM discovery_revision WHERE id = 1").fetchone()[0]
+            if expected_revision is not None and current != expected_revision:
+                raise RuntimeError("data changed during discovery; rerun discovery")
+            for pattern in patterns:
+                self._save_pattern(db, pattern)
+
+    @staticmethod
+    def _save_pattern(db: sqlite3.Connection, pattern: PatternDTO) -> None:
+        db.execute(
+            "INSERT INTO patterns(id, status, payload) VALUES (?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET status=excluded.status, payload=excluded.payload",
+            (pattern.id, pattern.status, pattern.model_dump_json()),
+        )
+        db.execute("DELETE FROM pattern_cases WHERE pattern_id = ?", (pattern.id,))
+        for link in pattern.case_links:
             db.execute(
-                "INSERT INTO patterns(id, status, payload) VALUES (?, ?, ?) "
-                "ON CONFLICT(id) DO UPDATE SET status=excluded.status, payload=excluded.payload",
-                (pattern.id, pattern.status, pattern.model_dump_json()),
+                "INSERT INTO pattern_cases(pattern_id, case_id, membership, outcome) VALUES (?, ?, ?, ?)",
+                (pattern.id, link.case_id, link.membership, link.outcome),
             )
-            db.execute("DELETE FROM pattern_cases WHERE pattern_id = ?", (pattern.id,))
-            for link in pattern.case_links:
-                db.execute(
-                    "INSERT INTO pattern_cases(pattern_id, case_id, membership, outcome) VALUES (?, ?, ?, ?)",
-                    (pattern.id, link.case_id, link.membership, link.outcome),
-                )
-            db.execute(
-                "INSERT OR IGNORE INTO pattern_versions(pattern_id, version, payload) VALUES (?, ?, ?)",
-                (pattern.id, pattern.version, pattern.model_dump_json()),
-            )
+        db.execute(
+            "INSERT OR IGNORE INTO pattern_versions(pattern_id, version, payload) VALUES (?, ?, ?)",
+            (pattern.id, pattern.version, pattern.model_dump_json()),
+        )
 
     def get_pattern(self, pattern_id: str) -> PatternDTO | None:
         return self._get("patterns", PatternDTO, pattern_id)

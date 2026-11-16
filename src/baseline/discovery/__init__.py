@@ -7,9 +7,12 @@ from uuid import NAMESPACE_URL, uuid5
 
 from baseline.domain.models import (
     CaseDTO,
+    DiscoveryCase,
     PatternCaseLink,
     PatternDTO,
+    PatternStatement,
     PatternStats,
+    PatternWitness,
     PromotionCheck,
 )
 from baseline.domain.ports import Embedder, Repository
@@ -23,6 +26,8 @@ class ReviewResult:
     accepted: bool
     conditions: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
+    statement: PatternStatement | None = None
+    supporting_claim_ids: dict[str, list[str]] = field(default_factory=dict)
 
 
 class Reviewer(Protocol):
@@ -154,6 +159,7 @@ def _evidence(repo, case, active_claims):
             and valid
             and case.review_state == "auto"
             and claim.modality in {"reported", "observed"}
+            and claim.event_status == "actual"
         ):
             reliable = True
             if doc.origin_group_id:
@@ -163,10 +169,79 @@ def _evidence(repo, case, active_claims):
             and valid
             and case.review_state == "auto"
             and claim.modality in {"reported", "observed"}
+            and claim.event_status == "actual"
         ):
             observed_outcome = True
             comparative |= claim.causal_relation == "supported_by_comparison"
     return reliable, origins, observed_outcome, comparative
+
+
+def _comparison(repo: Repository, case: CaseDTO, claims) -> DiscoveryCase | None:
+    if case.review_state != "auto":
+        return None
+    actions = []
+    for claim_id in case.action_claim_ids:
+        claim = claims.get(claim_id)
+        if (claim is None or claim.review_state != "auto" or claim.event_status != "actual"
+                or claim.modality not in {"observed", "reported"}
+                or claim.subject.entity_id != case.primary_entity_id):
+            continue
+        document = repo.get_document(claim.document_id)
+        ev = claim.evidence
+        if (document is not None and ev.start is not None and ev.end is not None
+                and document.normalized_text[ev.start:ev.end] == ev.quote):
+            actions.append(claim)
+    if not actions:
+        return None
+    signatures = {(c.object.text.strip().casefold(), c.event_time)
+                  for c in actions}
+    if len(signatures) != 1:
+        return None
+    contexts = []
+    for cid in case.context_claim_ids:
+        context = claims.get(cid)
+        if context is None or context.review_state != "auto":
+            continue
+        document = repo.get_document(context.document_id)
+        ev = context.evidence
+        if (document and ev.start is not None and ev.end is not None
+                and document.normalized_text[ev.start:ev.end] == ev.quote):
+            contexts.append(context)
+    first = actions[0]
+    predicates = " / ".join(dict.fromkeys(c.predicate for c in actions))
+    text = f"主体类型：{first.subject.kind}\n动作：{predicates}\n对象：{first.object.text}"
+    if contexts:
+        text += "\n条件：" + "；".join(f"{c.predicate}{c.object.text}" for c in contexts)
+    return DiscoveryCase(**{
+        **case.model_dump(), "subject_name": first.subject.resolved_name or first.subject.text,
+        "action": (first.predicate if first.object.text in first.predicate
+                   else f"{first.predicate}{first.object.text}"), "pattern_text": text,
+        "action_claim_ids": [c.id for c in actions], "action_claims": actions,
+        "context_claims": contexts, "context": None, "target": None,
+        "mechanism_text": None, "outcome_summary": None,
+    })
+
+
+def _witnesses(cases: list[DiscoveryCase], review: ReviewResult) -> list[PatternWitness]:
+    if review.statement is None:
+        raise ValueError("accepted pattern requires a complete statement with an actor")
+    if set(review.supporting_claim_ids) != {case.id for case in cases}:
+        raise ValueError("pattern requires action claim support for every member")
+    result = []
+    for case in cases:
+        allowed = {claim.id: claim for claim in case.action_claims}
+        ids = review.supporting_claim_ids[case.id]
+        if not ids or any(claim_id not in allowed for claim_id in ids):
+            raise ValueError("pattern support must reference the member's actual action claims")
+        for claim_id in dict.fromkeys(ids):
+            claim = allowed[claim_id]
+            result.append(PatternWitness(
+                case_id=case.id, claim_id=claim_id, document_id=claim.document_id,
+                subject_entity_id=case.primary_entity_id, subject_name=case.subject_name,
+                subject_kind=claim.subject.kind, predicate=claim.predicate,
+                object_text=claim.object.text, evidence_quote=claim.evidence.quote,
+            ))
+    return result
 
 
 def discover(
@@ -174,28 +249,32 @@ def discover(
     embedder: Embedder,
     reviewer: Reviewer,
     *,
-    similarity_threshold: float = 0.8,
+    similarity_threshold: float = 0.75,
     min_entities: int = 3,
     min_origins: int = 2,
 ) -> list[str]:
+    revision = repo.discovery_revision()
     cases = sorted(repo.list_cases(), key=lambda x: x.id)
     if not -1 <= similarity_threshold <= 1 or min_entities < 1 or min_origins < 1:
         raise ValueError("invalid discovery thresholds")
     feedback = sorted(repo.list_feedback(), key=lambda x: (x.created_at, x.id))
-    old = {p.id: p for p in repo.list_patterns() if p.status not in {"superseded", "archived"}}
+    old = {p.id: p for p in repo.list_patterns() if p.status != "superseded"}
     constrained_groups, _ = _constraints(cases, feedback, old)
-    missing = {case.id for case in cases if not case.pattern_text.strip()}
+    active_claims = {claim.id: claim for claim in repo.list_claims() if claim.id is not None}
+    projected = {case.id: _comparison(repo, case, active_claims) for case in cases}
+    missing = {case_id for case_id, view in projected.items() if view is None}
     deferred = set().union(*(group for group in constrained_groups if group & missing))
-    cases = [case for case in cases if case.id not in deferred]
+    cases = [projected[case.id] for case in cases if case.id not in deferred]
     vectors = embedder.encode([case.pattern_text for case in cases]) if cases else []
     if len(vectors) != len(cases):
         raise ValueError("embedder returned the wrong number of vectors")
     groups = _clusters(cases, vectors, feedback, old, similarity_threshold)
     by_id = {case.id: case for case in cases}
-    active_claims = {claim.id: claim for claim in repo.list_claims() if claim.id is not None}
     # An old identity is inherited only where overlap is unambiguous in both directions.
     old_members = {
-        pid: {x.case_id for x in p.case_links if x.membership == "member"} for pid, p in old.items()
+        pid: ({x.case_id for x in p.case_links if x.membership == "member"}
+              or {x.case_id for x in p.case_links})
+        for pid, p in old.items()
     }
     overlaps = {
         (pid, i): len(members & group)
@@ -216,19 +295,16 @@ def discover(
             if not competing or top > max(competing):
                 assigned[i] = pid
     result = []
+    result_by_group = {}
+    handled = set()
+    changed_patterns = []
     for i, group in enumerate(groups):
         group_cases = [by_id[x] for x in sorted(group)]
-        review = reviewer.review(group_cases)
-        if not isinstance(review, ReviewResult) or not all(
-            (review.name, review.summary, review.mechanism)
-        ):
-            raise ValueError("reviewer must return a complete ReviewResult")
         pid = assigned.get(i) or str(
             uuid5(NAMESPACE_URL, "baseline-pattern:" + "|".join(sorted(group)))
         )
         prior = old.get(pid)
         links = {case.id: PatternCaseLink(case_id=case.id) for case in group_cases}
-        name, tags = review.name, list(review.tags)
         for item in feedback:
             if item.target_type != "pattern" or item.target_id != pid:
                 continue
@@ -240,11 +316,36 @@ def discover(
                 links[case_id].membership = "member"
             elif op in {"mark_counterexample", "mark_case_counterexample"} and case_id in links:
                 links[case_id].outcome = "against_effect"
-            elif op in {"rename_pattern", "rename"}:
-                name = payload["name"]
-            elif op in {"retag_pattern", "retag"}:
-                tags = payload["tags"]
         members = [by_id[x.case_id] for x in links.values() if x.membership == "member"]
+        if len({case.primary_entity_id for case in members}) >= 2:
+            review = reviewer.review(members)
+            if not isinstance(review, ReviewResult) or not all(
+                (review.name, review.summary, review.mechanism)
+            ):
+                raise ValueError("reviewer must return a complete ReviewResult")
+        else:
+            review = None
+        if review is None or not review.accepted:
+            if prior is not None:
+                updated = prior.model_copy(deep=True)
+                updated.case_links = list(links.values())
+                updated.status = "archived"
+                if updated != prior:
+                    updated.version += 1
+                    changed_patterns.append(updated)
+                handled.add(pid)
+            continue
+        witnesses = _witnesses(members, review)
+        members = [case.model_copy(update={"action_claim_ids": review.supporting_claim_ids[case.id]})
+                   for case in members]
+        name, tags = review.name, list(review.tags)
+        for item in feedback:
+            if item.target_type != "pattern" or item.target_id != pid:
+                continue
+            if item.operation in {"rename_pattern", "rename"}:
+                name = item.payload["name"]
+            elif item.operation in {"retag_pattern", "retag"}:
+                tags = item.payload["tags"]
         evidence = [_evidence(repo, case, active_claims) for case in members]
         valid_members = [case for case, item in zip(members, evidence, strict=True) if item[0]]
         valid_evidence = [item for item in evidence if item[0]]
@@ -281,6 +382,8 @@ def discover(
             mechanism=review.mechanism,
             conditions=review.conditions,
             generated_tags=tags,
+            statement=review.statement,
+            witnesses=witnesses,
             status="active" if active else "candidate",
             evidence_level=evidence_level,
             case_links=list(links.values()),
@@ -292,17 +395,20 @@ def discover(
             exclude={"version"}
         ):
             pattern.version += 1
-        repo.save_pattern(pattern)
+        changed_patterns.append(pattern)
         result.append(pid)
+        result_by_group[i] = pid
     for pid, pattern in old.items():
-        if pid in result:
+        if pid in result or pid in handled:
             continue
-        targets = [result[i] for (old_id, i), n in overlaps.items() if old_id == pid and n]
-        status = "superseded" if len(targets) == 1 else "disputed"
+        targets = [result_by_group[i] for (old_id, i), n in overlaps.items()
+                   if old_id == pid and n and i in result_by_group]
+        status = "superseded" if len(targets) == 1 else "disputed" if targets else "archived"
         superseded_by = targets[0] if len(targets) == 1 else None
         if (pattern.status, pattern.superseded_by) != (status, superseded_by):
             pattern.status = status
             pattern.superseded_by = superseded_by
             pattern.version += 1
-            repo.save_pattern(pattern)
+            changed_patterns.append(pattern)
+    repo.save_patterns(changed_patterns, expected_revision=revision)
     return result

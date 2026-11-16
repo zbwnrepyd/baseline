@@ -1,5 +1,14 @@
 # Baseline — 数据契约与接口（Contract Freeze v1）
 
+## 2026-11-16 行动证据与模式语义修订（覆盖旧聚类描述）
+
+- `ClaimDTO.event_status` 独立于来源模态：`actual/planned/negated/uncertain/null`。只有实际行动才可组装实际行动 Case；未知状态的旧抽取须重抽或人工修正。计划、观点、否定和背景 Claim 继续保留，不作为实际采用或已观察结果。
+- 模型抽取的每份 CaseDraft 恰好引用一个核心行动 Claim。发现使用当前有效行动 Claim 的主体类型、动作、对象与带引句的背景作为比较内容；Case 是同事件去重与反馈容器，自由 `pattern_text` 不作为发现依据。多来源同对象、同时间的动作表达保留用于复核；混装不同对象/时间的旧 Case 需重抽拆开。
+- 向量只召回候选，默认相似阈值 0.75（调参值，非置信度）。至少两个不同主体才能形成跨主体候选，三个主体与两组来源仍为 active 默认门槛。单例、复核拒绝组不发布；旧模式失去成立条件后归档，按 ID 可读。默认列表隐藏 archived/superseded，显式 status 可查询历史。
+- `DiscoveryCase` 是带真实 `action_claims/context_claims` 的临时比较视图，不持久化。Reviewer 读取三元组、事件状态与原文，输出 `PatternStatement={actor,action,target?,text}` 和逐成员 `supporting_claim_ids`；actor/action/text 去首尾空白且非空，actor 和 action 必须原样出现在完整 text 中，不能用未解析代词替代主体角色。接受组的每个成员均须引用自身实际行动，跨成员引用或缺失支持会报错。
+- `PatternDTO.statement` 保存完整陈述；`witnesses` 由程序按已验证 Claim 生成，含 Case/Claim/Document/Entity ID、具体主体、谓词、对象及原文。主体类型抽象不能抹掉具体主体绑定；产品不因名称相似自动变成公司。
+- 上述结构校验证明证据链接存在，不能代替对陈述蕴含、角色和事件状态的语义验收。源文本未给出的机制、结果及因果不能靠模型常识补齐。
+
 ## 2026-11-15 核心链路增量
 
 - `DocumentDTO.extraction_mode: fixture | live | null` 保存最近一次抽取的模式，独立于 `source_kind`；旧记录缺失时为 null。证据与 MCP 文档摘要也返回该字段。
@@ -13,6 +22,9 @@
 - Web 主导航为 Document、Claim、Case、Pattern/Baseline；对象与关联证据可并列查看，人工修正放在对应对象中。此决定覆盖旧计划的六页面和详情栈布局。
 - 2026-11-16：Web 的 `/api/process`、`/api/discover` 请求固定传 `mode=live`，移除演示加载和模式切换。HTTP、CLI、MCP 保留 Fixture 参数用于隔离回归测试，历史 `extraction_mode` 字段不变。
 - `Repository.list_case_drafts(document_id, include_inactive=False)` 可读取历史绑定；重抽组装结束后，将已无任何当前草稿关联的旧 Case 标为 superseded，按 ID 保留证据反查，避免混入当前列表。
+- `Repository.discovery_revision()` 返回发现输入的版本；`save_patterns(patterns, expected_revision=...)` 将一轮发现中新旧模式、成员和版本作为单个原子批次保存，同时检查输入版本。任一写入失败或输入在计算期间变化时整批回滚并要求重新发现。模型复核在写入前完成，不在网络调用期间持有数据库事务。其他存储适配器须实现同样语义。
+- 处理单篇文章时只重放该文章的上游人工反馈；无法匹配的反馈仍阻止其所属文章处理，不阻止其他文章。Case 自动字段与有效证据随当前草稿重算，排除观点、预测和假设作为行动证据；多文档有冲突时优先本次处理文章的非空字段，其他有效草稿补缺。
+- 模式成员的排除、重新纳入与反例反馈先于机制复核；无足够成员时归档并保留原描述，避免空成员请求模型。统计和晋级仍在所有反馈后执行。
 
 > 本文同时包含工程约束和目标契约；当前可运行能力与限制见 `README.md`，现有 DTO/Protocol 见 `src/baseline/domain/`；目标与实现不一致时应明确记录并修复契约缺口。
 >

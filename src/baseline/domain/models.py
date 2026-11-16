@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 def new_id() -> str:
@@ -75,6 +75,7 @@ class ClaimDTO(BaseModel):
     object: EntityRef
     claim_kind: Literal["event", "metric", "statement"] = "statement"
     modality: Literal["observed", "reported", "opinion", "forecast", "hypothesis"] = "reported"
+    event_status: Literal["actual", "planned", "negated", "uncertain"] | None = None
     event_time: str | None = None
     qualifiers: dict[str, Any] = Field(default_factory=dict)
     causal_relation: Literal["none", "asserted", "supported_by_comparison"] = "none"
@@ -203,6 +204,44 @@ class PatternCaseLink(BaseModel):
     outcome: Literal["supports_effect", "against_effect", "unknown"] = "unknown"
 
 
+class DiscoveryCase(CaseDTO):
+    """A comparison view grounded in the current action claims, never persisted as a Case."""
+
+    action_claims: list[ClaimDTO] = Field(default_factory=list)
+    context_claims: list[ClaimDTO] = Field(default_factory=list)
+
+
+class PatternStatement(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    actor: str = Field(min_length=1)
+    action: str = Field(min_length=1)
+    target: str | None = None
+    text: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def statement_names_actor_and_action(self):
+        if self.actor in {"主体", "该公司", "该企业", "该产品", "他们", "它们", "其"}:
+            raise ValueError("pattern actor must name an explicit role or grounded entity")
+        if self.actor not in self.text:
+            raise ValueError("pattern statement must explicitly name its actor role")
+        if self.action not in self.text:
+            raise ValueError("pattern statement must explicitly name its action")
+        return self
+
+
+class PatternWitness(BaseModel):
+    case_id: str
+    claim_id: str
+    document_id: str
+    subject_entity_id: str
+    subject_name: str
+    subject_kind: str
+    predicate: str
+    object_text: str
+    evidence_quote: str
+
+
 class PatternStats(BaseModel):
     distinct_primary_entities: int = 0
     distinct_origin_groups: int = 0
@@ -225,6 +264,8 @@ class PatternDTO(BaseModel):
     mechanism: str
     conditions: list[str] = Field(default_factory=list)
     generated_tags: list[str] = Field(default_factory=list)
+    statement: PatternStatement | None = None
+    witnesses: list[PatternWitness] = Field(default_factory=list)
     status: Literal[
         "candidate", "active", "needs_recompute", "disputed", "superseded", "archived"
     ] = "candidate"

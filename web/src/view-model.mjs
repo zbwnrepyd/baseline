@@ -6,6 +6,32 @@ export function originalMention(ref) {
   return entityName(ref) !== ref.text ? ref.text : null
 }
 
+export function patternText(pattern) {
+  return pattern.statement?.text?.trim() || pattern.name
+}
+
+export function patternNeedsDiscovery(pattern) {
+  return !pattern.statement?.text?.trim()
+}
+
+export function patternSubjects(pattern) {
+  const subjects = new Map()
+  for (const witness of pattern.witnesses ?? []) {
+    if (!witness.evidence_quote?.trim() || !witness.subject_name?.trim()) continue
+    const key = witness.subject_entity_id || `${witness.subject_kind}:${witness.subject_name}`
+    if (!subjects.has(key)) subjects.set(key, witness.subject_name)
+  }
+  return [...subjects.values()]
+}
+
+export function currentPatterns(patterns) {
+  return patterns.filter(pattern => !['superseded', 'archived'].includes(pattern.status))
+}
+
+export function eventStatusLabel(status) {
+  return { actual: '已发生', planned: '计划中', negated: '未发生', uncertain: '状态不明' }[status] ?? '事件状态未标注'
+}
+
 export function caseClaimGroups(item) {
   return [
     { role: 'action', label: '行动依据', ids: item.action_claim_ids },

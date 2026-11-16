@@ -1,6 +1,7 @@
 import json
 
 import httpx
+import pytest
 
 
 def test_live_provider_parses_response_and_locates_evidence():
@@ -92,7 +93,11 @@ def test_live_provider_preserves_resolved_subject_and_evidence_backed_case_detai
                 "object": {"text": "免费计算器", "kind": "product"},
                 "claim_kind": "event",
                 "event_time": "2026-03",
-                "evidence": {"quote": "2026年3月，他们上线免费计算器供用户估算成本。"},
+                "event_status": "actual",
+                "evidence": {
+                    "quote": "甲公司面向独立开发者，用户常难以估算成本。"
+                    "2026年3月，他们上线免费计算器供用户估算成本。"
+                },
             },
             {
                 "subject": {"text": "免费工具", "resolved_name": "免费计算器", "kind": "product"},
@@ -158,7 +163,8 @@ def test_live_provider_preserves_resolved_subject_and_evidence_backed_case_detai
     assert result.claims[1].subject.model_dump().get("resolved_name") == "甲公司"
     assert result.claims[1].subject.kind == "company"
     assert result.claims[1].evidence.quote == payload["claims"][1]["evidence"]["quote"]
-    assert result.claims[1].evidence.start == text.index("2026年3月")
+    assert result.claims[1].evidence.start == 0
+    assert result.claims[1].event_status == "actual"
     assert result.claims[2].subject.model_dump().get("resolved_name") == "免费计算器"
     assert result.claims[2].modality == "hypothesis"
     assert all(claim.causal_relation == "none" for claim in result.claims)
@@ -176,7 +182,7 @@ def test_live_provider_preserves_resolved_subject_and_evidence_backed_case_detai
     ):
         assert getattr(draft, field) == payload["case_drafts"][0][field]
     assert [ref.model_dump() for ref in draft.claim_refs] == payload["case_drafts"][0]["claim_refs"]
-    assert result.prompt_version == "v3"
+    assert result.prompt_version == "v4"
     prompt = requests[0]["messages"][0]["content"]
     assert all(
         instruction in prompt
@@ -188,17 +194,124 @@ def test_live_provider_preserves_resolved_subject_and_evidence_backed_case_detai
             "无依据不猜主体",
             "泛称或动作句",
             "subject_text必须与其action Claim的归一主体一致",
-            "只有主体明确且发生实际行动才生成Case",
+            "只有主体明确且event_status=actual的实际行动才生成Case",
             "time_start、time_end、problem、target、mechanism_text、context、outcome_summary",
             "可选字段只在原文证据支持时填写",
             "结果只写明确证据",
             "不要将时间先后表述成因果",
-            "去除公司、人物和产品专名、具体收入、媒体名",
-            "动作、对象、条件和可能机制",
+            "同一主体的一项核心行动",
+            "不同年份、不同动作必须拆成不同Claim和Case",
+            "同一行动持续跨年可保留起止时间",
+            "计划后来落地要分别保留计划与实施事件",
+            "每个Case恰好引用一个action Claim",
+            "modality描述来源如何作出陈述，event_status描述行动是否发生",
+            "报道甲公司拟收购乙公司",
+            "reported、event_status=planned",
+            "并不代表已经收购",
+            "未实施、否认采用或明确没有发生",
+            "能力、愿景和口号",
+            "公司与其产品分别保留kind",
+            "多主体列表不得解析成单个公司",
+            "引句包含明确行动者及代词所需的上文",
+            "不强制删除主语",
             "引句必须逐字来自原文",
             "从0开始的索引",
         )
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "predicate", "object_text", "event_status"),
+    [
+        ("报道甲公司拟收购乙公司。", "拟收购", "乙公司", "planned"),
+        ("甲公司没有采用会员订阅。", "没有采用", "会员订阅", "negated"),
+        ("甲公司声称有能力开设百家门店。", "声称有能力开设", "百家门店", "uncertain"),
+    ],
+)
+def test_provider_preserves_non_actual_reported_claims_without_inventing_cases(
+    text, predicate, object_text, event_status
+):
+    """Mock outputs verify the event-status contract, not live semantic classification."""
+    from baseline.extract.provider import CompatibleExtractor
+
+    payload = {
+        "claims": [
+            {
+                "subject": {"text": "甲公司", "kind": "company"},
+                "predicate": predicate,
+                "object": {"text": object_text},
+                "claim_kind": "event",
+                "modality": "reported",
+                "event_status": event_status,
+                "evidence": {"quote": text},
+            }
+        ],
+        "case_drafts": [],
+    }
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200, json={"choices": [{"message": {"content": json.dumps(payload)}}]}
+            )
+        )
+    ) as client:
+        result = CompatibleExtractor(
+            base_url="https://example.test/v1", model="model", client=client
+        ).extract("doc", text)
+
+    assert result.errors == []
+    assert result.claims[0].modality == "reported"
+    assert result.claims[0].event_status == event_status
+    assert result.claims[0].evidence.quote == text
+    assert result.case_drafts == []
+
+
+def test_provider_keeps_product_company_and_unresolved_multiple_actors_distinct():
+    """Supplied entity resolutions remain separate; this does not test model coreference."""
+    from baseline.extract.provider import parse_result
+
+    text = "甲公司推出小甲工具。它提供成本估算。甲公司、乙公司都表示将考虑合作。"
+    payload = {
+        "claims": [
+            {
+                "subject": {"text": "甲公司", "kind": "company"},
+                "predicate": "推出",
+                "object": {"text": "小甲工具", "kind": "product"},
+                "event_status": "actual",
+                "evidence": {"quote": "甲公司推出小甲工具。"},
+            },
+            {
+                "subject": {"text": "它", "resolved_name": "小甲工具", "kind": "product"},
+                "predicate": "提供",
+                "object": {"text": "成本估算"},
+                "evidence": {"quote": "甲公司推出小甲工具。它提供成本估算。"},
+            },
+            {
+                "subject": {"text": "甲公司、乙公司", "kind": "unknown"},
+                "predicate": "表示将考虑",
+                "object": {"text": "合作"},
+                "event_status": "planned",
+                "evidence": {"quote": "甲公司、乙公司都表示将考虑合作。"},
+            },
+        ],
+        "case_drafts": [
+            {
+                "subject_text": "甲公司",
+                "action": "推出小甲工具",
+                "claim_refs": [{"claim_index": 0, "role": "action"}],
+            }
+        ],
+    }
+    result = parse_result(payload, "doc", text, "model", "v4")
+
+    assert result.claims[0].subject.kind == "company"
+    assert result.claims[0].object.kind == "product"
+    assert result.claims[1].subject.resolved_name == "小甲工具"
+    assert result.claims[1].subject.kind == "product"
+    assert result.claims[1].evidence.start == 0
+    assert result.claims[2].subject.kind == "unknown"
+    assert result.claims[2].subject.resolved_name is None
+    assert len(result.case_drafts) == 1
 
 
 def test_live_retry_explains_schema_errors_without_repeating_invalid_values():

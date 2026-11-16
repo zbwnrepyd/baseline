@@ -3,7 +3,7 @@ import os
 
 import httpx
 
-from baseline.domain.models import DocumentDTO, FeedbackDTO
+from baseline.domain.models import DocumentDTO, FeedbackDTO, PatternStatement
 from baseline.domain.ports import Repository
 
 
@@ -17,9 +17,19 @@ class LiveReviewer:
         from baseline.discovery import ReviewResult
 
         prompt = (
-            "评估案例是否体现相同可观察行动模式。不要把相关性当因果。"
+            "根据action_claims中的三元组和原文引句，判断成员是否重复实施同一种具体做法。"
+            "主体角色、动作、对象与条件必须一致可比较；同属AI/同一行业不等于同一模式。"
+            "reported只表示报道，计划、否定、能力、公告不能升级成实际实施。"
+            "不要根据常识补充获客、降本等机制或效果；没有机制证据时明确说明未知。"
+            "不要把相关性当因果，不用‘主体’‘该公司’等占位词代替明确主体类型。"
             "仅返回 JSON 对象，包含 name、summary、mechanism 字符串，"
             "accepted 布尔值，conditions 和 tags 字符串数组。"
+            "accepted为true时还必须包含statement:{actor,action,target,text}，"
+            "actor是归纳的主体类型或有据的主体名称，action是具体做法，target可为null，"
+            "text是一句原样包含actor和action字段内容的完整陈述，单独阅读即可理解谁对什么做了什么。"
+            "supporting_claim_ids为{案例id:[行动Claim id]}，每个成员必须引用其自身action_claims"
+            "中支持该陈述的Claim，不得引用上下文/结果或别的案例证据。"
+            "任一成员不支持共同陈述时accepted=false，不强行写一个过宽标题包住所有案例。"
         )
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         response = httpx.post(
@@ -34,7 +44,10 @@ class LiveReviewer:
                     {
                         "role": "user",
                         "content": json.dumps(
-                            [case.model_dump(mode="json") for case in cases], ensure_ascii=False
+                            [{"id": case.id, "actor": case.subject_name,
+                              "action_claims": [c.model_dump(mode="json") for c in case.action_claims],
+                              "context_claims": [c.model_dump(mode="json") for c in case.context_claims]}
+                             for case in cases], ensure_ascii=False
                         ),
                     },
                 ],
@@ -56,6 +69,8 @@ class LiveReviewer:
             **{key: payload[key] for key in ("name", "summary", "mechanism", "accepted")},
             conditions=payload.get("conditions", []),
             tags=payload.get("tags", []),
+            statement=PatternStatement.model_validate(payload.get("statement")) if payload["accepted"] else None,
+            supporting_claim_ids=payload.get("supporting_claim_ids", {}),
         )
 
 
@@ -115,7 +130,7 @@ class CommandService:
             from baseline.review import replay_upstream_feedback
 
             claim = self.repository.get_claim(feedback.target_id)
-            replay_upstream_feedback(self.repository)
+            replay_upstream_feedback(self.repository, claim.document_id)
             resolve_document(self.repository, claim.document_id)
             build_for_document(self.repository, claim.document_id)
         elif feedback.operation == "set_origin_group":
@@ -147,7 +162,7 @@ class CommandService:
         document.extraction_mode = mode
         self.repository.update_document(document)
         try:
-            replay_upstream_feedback(self.repository)
+            replay_upstream_feedback(self.repository, document_id)
             resolve_document(self.repository, document_id)
             build_for_document(self.repository, document_id)
         except Exception as exc:

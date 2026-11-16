@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from baseline.discovery import ReviewResult
-from baseline.domain.models import CaseDTO
+from baseline.domain.models import CaseDTO, PatternStatement
 
 
 @dataclass(frozen=True)
@@ -47,6 +47,7 @@ def demo_records() -> list[DemoRecord]:
                             "object": {"text": f"免费{tool}", "kind": "text"},
                             "claim_kind": "event",
                             "modality": "reported",
+                            "event_status": "actual",
                             "evidence": {"quote": action_quote},
                         },
                         {
@@ -56,6 +57,7 @@ def demo_records() -> list[DemoRecord]:
                             "claim_kind": "statement",
                             "modality": "reported",
                             "causal_relation": "none",
+                            "event_status": "actual",
                             "evidence": {"quote": outcome_quote},
                         },
                     ],
@@ -84,8 +86,10 @@ class DemoEmbedder:
 
     def encode(self, texts):
         vectors = []
+        known = {f"主体类型：company\n动作：发布\n对象：{record.fixture['claims'][0]['object']['text']}"
+                 for record in demo_records()}
         for text in texts:
-            if text != _PATTERN_TEXT:
+            if text not in known:
                 raise ValueError("no demo fixture embedding configured for this text")
             vectors.append([1.0, 0.0])
         return vectors
@@ -95,7 +99,8 @@ class DemoReviewer:
     """Fixture review for this known fictional example; not a model assessment."""
 
     def review(self, cases: list[CaseDTO]) -> ReviewResult:
-        if not cases or any(case.pattern_text != _PATTERN_TEXT for case in cases):
+        expected = {record.fixture["claims"][0]["subject"]["text"] for record in demo_records()}
+        if not cases or any(case.subject_name not in expected for case in cases):
             raise ValueError("no demo fixture review configured for these cases")
         return ReviewResult(
             name="【演示】免费工具触达潜在用户",
@@ -104,4 +109,7 @@ class DemoReviewer:
             accepted=True,
             conditions=["目标用户存在可通过工具满足的具体需求"],
             tags=["演示数据", "免费工具"],
+            statement=PatternStatement(actor="软件企业", action="发布免费工具", target="潜在用户",
+                                       text="软件企业发布免费工具，让有具体需求的潜在用户接触产品。"),
+            supporting_claim_ids={case.id: case.action_claim_ids for case in cases},
         )
