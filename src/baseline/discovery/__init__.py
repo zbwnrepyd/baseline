@@ -195,7 +195,9 @@ def discover(
     active_claims = {claim.id: claim for claim in repo.list_claims() if claim.id is not None}
     # An old identity is inherited only where overlap is unambiguous in both directions.
     old_members = {
-        pid: {x.case_id for x in p.case_links if x.membership == "member"} for pid, p in old.items()
+        pid: ({x.case_id for x in p.case_links if x.membership == "member"}
+              or {x.case_id for x in p.case_links})
+        for pid, p in old.items()
     }
     overlaps = {
         (pid, i): len(members & group)
@@ -218,17 +220,11 @@ def discover(
     result = []
     for i, group in enumerate(groups):
         group_cases = [by_id[x] for x in sorted(group)]
-        review = reviewer.review(group_cases)
-        if not isinstance(review, ReviewResult) or not all(
-            (review.name, review.summary, review.mechanism)
-        ):
-            raise ValueError("reviewer must return a complete ReviewResult")
         pid = assigned.get(i) or str(
             uuid5(NAMESPACE_URL, "baseline-pattern:" + "|".join(sorted(group)))
         )
         prior = old.get(pid)
         links = {case.id: PatternCaseLink(case_id=case.id) for case in group_cases}
-        name, tags = review.name, list(review.tags)
         for item in feedback:
             if item.target_type != "pattern" or item.target_id != pid:
                 continue
@@ -240,11 +236,26 @@ def discover(
                 links[case_id].membership = "member"
             elif op in {"mark_counterexample", "mark_case_counterexample"} and case_id in links:
                 links[case_id].outcome = "against_effect"
-            elif op in {"rename_pattern", "rename"}:
-                name = payload["name"]
-            elif op in {"retag_pattern", "retag"}:
-                tags = payload["tags"]
         members = [by_id[x.case_id] for x in links.values() if x.membership == "member"]
+        if members:
+            review = reviewer.review(members)
+            if not isinstance(review, ReviewResult) or not all(
+                (review.name, review.summary, review.mechanism)
+            ):
+                raise ValueError("reviewer must return a complete ReviewResult")
+        else:
+            review = ReviewResult(
+                name=prior.name, summary=prior.summary, mechanism=prior.mechanism,
+                accepted=False, conditions=prior.conditions, tags=prior.generated_tags,
+            )
+        name, tags = review.name, list(review.tags)
+        for item in feedback:
+            if item.target_type != "pattern" or item.target_id != pid:
+                continue
+            if item.operation in {"rename_pattern", "rename"}:
+                name = item.payload["name"]
+            elif item.operation in {"retag_pattern", "retag"}:
+                tags = item.payload["tags"]
         evidence = [_evidence(repo, case, active_claims) for case in members]
         valid_members = [case for case, item in zip(members, evidence, strict=True) if item[0]]
         valid_evidence = [item for item in evidence if item[0]]

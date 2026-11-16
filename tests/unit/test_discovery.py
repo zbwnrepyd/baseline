@@ -471,3 +471,53 @@ def test_retracted_case_not_counted_even_if_outcome_remains_active(repo):
     assert pattern.evidence_level == "pattern_only"
     assert pattern.status == "candidate"
     assert {link.case_id for link in pattern.case_links} == {"c0", "c1", "c2", "c3"}
+
+
+def test_reviewer_uses_final_members_including_counterexamples(repo):
+    from baseline.discovery import ReviewResult, discover
+    from baseline.review import apply_feedback
+
+    class MembershipReviewer:
+        def review(self, cases):
+            ids = {case.id for case in cases}
+            return ReviewResult(
+                name="成员描述", summary=",".join(sorted(ids)), mechanism="共同机制",
+                accepted="c0" not in ids and "c1" in ids,
+            )
+
+    pid = discover(repo, Embedder(), Reviewer())[0]
+    for operation, case_id in [("exclude_case", "c0"), ("mark_counterexample", "c1")]:
+        apply_feedback(repo, FeedbackDTO(target_type="pattern", target_id=pid,
+                                        operation=operation, payload={"case_id": case_id}))
+    assert discover(repo, Embedder(), MembershipReviewer()) == [pid]
+    pattern = repo.get_pattern(pid)
+    assert pattern.status == "active"
+    assert pattern.summary == "c1,c2,c3"
+    assert {link.case_id: link.outcome for link in pattern.case_links}["c1"] == "against_effect"
+
+
+def test_all_excluded_keeps_identity_and_decisions_on_later_discovery(repo):
+    from baseline.discovery import discover
+    from baseline.review import apply_feedback
+
+    class NonemptyReviewer(Reviewer):
+        def review(self, cases):
+            assert cases
+            return super().review(cases)
+
+    pid = discover(repo, Embedder(), Reviewer())[0]
+    for case_id in ("c0", "c1", "c2", "c3"):
+        apply_feedback(repo, FeedbackDTO(target_type="pattern", target_id=pid,
+                                        operation="exclude_case", payload={"case_id": case_id}))
+    assert discover(repo, Embedder(), NonemptyReviewer()) == [pid]
+    assert repo.get_pattern(pid).status == "candidate"
+    assert discover(repo, Embedder(), NonemptyReviewer()) == [pid]
+    new_case = repo.get_case("c0").model_copy(update={"id": "c4", "primary_entity_id": "e4"})
+    repo.save_case(new_case)
+    assert discover(repo, Embedder(), NonemptyReviewer()) == [pid]
+    links = {link.case_id: link.membership for link in repo.get_pattern(pid).case_links}
+    assert links == {"c0": "excluded", "c1": "excluded", "c2": "excluded", "c3": "excluded", "c4": "member"}
+    apply_feedback(repo, FeedbackDTO(target_type="pattern", target_id=pid,
+                                    operation="include_case", payload={"case_id": "c0"}))
+    assert discover(repo, Embedder(), NonemptyReviewer()) == [pid]
+    assert {link.case_id: link.membership for link in repo.get_pattern(pid).case_links}["c0"] == "member"
