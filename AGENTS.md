@@ -15,7 +15,7 @@
 ## 业务不变量
 
 - Claim 是「某来源作出的陈述」，不等于事实；每条 Claim 带原文引句。
-- 任何文档都抽 Claim；只有「主体 + 行动」才成 Case；聚类对象是 Case。
+- 任何文档都抽 Claim；只有「主体 + 实际行动证据」才成 Case。发现内容来自有效行动 Claim；Case 用于同事件去重和证据归集，不让自由摘要替代原始关系。
 - 行动、推测机制、观察结果分开保存；时间先后不写成因果。
 - 不预设模式类别或标签，名称和标签从 Case 归纳。
 - 同一 origin 的转载算一个来源；同一主体的多篇文章算一个主体。
@@ -26,7 +26,7 @@
 
 ## 架构目标与现有检查
 
-- 契约先行：业务模块应只依赖 `domain/` 的 DTO 和 Protocol，彼此不直接 import；共享接口由主 Agent 管理。尚无自动模块边界检查，需补齐。
+- 契约先行：业务模块应只依赖 `domain/` 的 DTO 和 Protocol，彼此不直接 import；共享接口由主 Agent 管理。`tests/unit/test_module_boundaries.py` 静态检查主要模块依赖。
 - 逐层可回溯：`tests/integration/test_api.py` 验证演示的案例到原文证据；`tests/unit/test_mcp_server.py` 验证 MCP 读取。它们不证明任意数据均已验证。
 - 重跑稳定：重复运行不改 ID，重抽不丢人工反馈。`tests/unit/test_review.py`、`tests/unit/test_review_cases.py` 和 `tests/unit/test_discovery.py` 覆盖部分场景；其余限制见 README。
 - 模型可替换：fixture 与 live 走同一条代码路径，换模型只改配置。当前共用抽取编排，但 live 配置来自进程环境变量，`.env` 不会自动加载；真实模型的验证范围见 `README.md`。

@@ -69,7 +69,7 @@ class QueryService:
         return [
             pattern
             for pattern in self.repository.list_patterns()
-            if (not status or pattern.status == status)
+            if (pattern.status == status if status else pattern.status not in {"archived", "superseded"})
             and (not needle or needle in pattern.model_dump_json().casefold())
         ][offset:offset + limit]
 

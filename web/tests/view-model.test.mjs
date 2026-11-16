@@ -93,3 +93,39 @@ test('对象 URL 忽略未知视图与空对象，并默认显示文档', async 
   const { detailLocationFromSearch } = await import('../src/view-model.mjs')
   assert.deepEqual(detailLocationFromSearch('?view=unknown&case=&document_claim=q'), { page: 'documents', routes: [] })
 })
+
+test('模式以完整陈述显示，旧记录保留名称并提示重新发现', async () => {
+  const { patternText, patternNeedsDiscovery } = await import('../src/view-model.mjs')
+  const item = { name: '近场配送', statement: { actor: '零售商', action: '前置履约节点', target: '居住区域', text: '零售商在居住区域前置履约节点，承接即时配送需求。' } }
+  assert.equal(patternText(item), item.statement.text)
+  assert.equal(patternNeedsDiscovery(item), false)
+  assert.equal(patternText({ name: '历史模式' }), '历史模式')
+  assert.equal(patternNeedsDiscovery({ name: '历史模式', statement: null }), true)
+  assert.equal(patternNeedsDiscovery({ statement: { text: '  ' } }), true)
+})
+
+test('模式仅从有引句的见证提取具体主体，按实体去重', async () => {
+  const { patternSubjects } = await import('../src/view-model.mjs')
+  assert.deepEqual(patternSubjects({ witnesses: [
+    { subject_entity_id: 'a', subject_name: '沃尔玛', subject_kind: 'company', evidence_quote: '原句一' },
+    { subject_entity_id: 'a', subject_name: '它', subject_kind: 'company', evidence_quote: '原句二' },
+    { subject_entity_id: 'b', subject_name: '亚马逊', subject_kind: 'company', evidence_quote: '原句三' },
+    { subject_entity_id: 'c', subject_name: '无证据主体', evidence_quote: '' },
+  ] }), ['沃尔玛', '亚马逊'])
+  assert.deepEqual(patternSubjects({}), [])
+})
+
+test('模式默认列表隐藏历史记录，保留待重算候选供重新发现', async () => {
+  const { currentPatterns } = await import('../src/view-model.mjs')
+  const items = ['candidate', 'active', 'needs_recompute', 'disputed', 'superseded', 'archived'].map(status => ({ status }))
+  assert.deepEqual(currentPatterns(items), items.slice(0, 4))
+})
+
+test('事件状态独立于陈述方式，计划及否定不会显示为已发生', async () => {
+  const { eventStatusLabel } = await import('../src/view-model.mjs')
+  assert.equal(eventStatusLabel('actual'), '已发生')
+  assert.equal(eventStatusLabel('planned'), '计划中')
+  assert.equal(eventStatusLabel('negated'), '未发生')
+  assert.equal(eventStatusLabel('uncertain'), '状态不明')
+  assert.equal(eventStatusLabel(null), '事件状态未标注')
+})

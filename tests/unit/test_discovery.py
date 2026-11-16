@@ -8,6 +8,7 @@ from baseline.domain.models import (
     Evidence,
     ExtractionResult,
     FeedbackDTO,
+    PatternStatement,
 )
 from baseline.store.sqlite import SQLiteRepository
 
@@ -22,7 +23,9 @@ class Reviewer:
         from baseline.discovery import ReviewResult
 
         return ReviewResult(
-            name="共同方法", summary="共同方法", mechanism="共同机制", accepted=True
+            name="共同方法", summary="共同方法", mechanism="共同机制", accepted=True,
+            statement=PatternStatement(actor="企业", action="采用共同方法", text="企业采用共同方法。"),
+            supporting_claim_ids={c.id: c.action_claim_ids for c in cases},
         )
 
 
@@ -43,7 +46,8 @@ def repo(tmp_path):
         repo.save_document(doc)
         claim = ClaimDTO(
             document_id=doc.id,
-            subject=EntityRef(text=f"主体{i}"),
+            subject=EntityRef(text=f"主体{i}", entity_id=f"e{i}"),
+            event_status="actual",
             predicate="采用",
             object=EntityRef(text="共同方法"),
             evidence=Evidence(quote=text, start=0, end=len(text)),
@@ -79,20 +83,16 @@ def test_discovery_with_no_remaining_cases_retires_previous_pattern(repo, monkey
     pattern_id = discover(repo, Embedder(), Reviewer())[0]
     monkeypatch.setattr(repo, "list_cases", list)
     assert discover(repo, Embedder(), Reviewer()) == []
-    assert repo.get_pattern(pattern_id).status == "disputed"
+    assert repo.get_pattern(pattern_id).status == "archived"
 
 
 def test_promotion_checks_explain_actual_custom_thresholds_and_reviewer_result(repo):
-    from baseline.discovery import ReviewResult, discover
+    from baseline.discovery import discover
 
-    class RejectingReviewer:
-        def review(self, cases):
-            return ReviewResult(name="候选", summary="候选", mechanism="不一致", accepted=False)
-
-    pid = discover(repo, Embedder(), RejectingReviewer(), min_entities=5, min_origins=3)[0]
+    pid = discover(repo, Embedder(), Reviewer(), min_entities=5, min_origins=3)[0]
     pattern = repo.get_pattern(pid)
     checks = {item.key: item for item in pattern.promotion_checks}
-    assert not checks["mechanism"].passed
+    assert checks["mechanism"].passed
     assert checks["evidence"].passed
     assert (checks["entities"].current, checks["entities"].required) == (4, 5)
     assert not checks["entities"].passed
@@ -174,7 +174,7 @@ def test_unknown_origin_and_unreliable_quote_block_promotion(repo):
         doc.normalized_text = "引文已不匹配"
         repo.update_document(doc)
     discover(repo, Embedder(), Reviewer())
-    assert repo.get_pattern(pid).status == "candidate"
+    assert repo.get_pattern(pid).status == "archived"
 
 
 def test_transitive_constraint_conflict_is_explicit_and_no_patterns_written(repo):
@@ -242,7 +242,7 @@ def test_split_majority_survives_repeated_discovery(repo):
     ]
     assert first == second
     assert {"c0", "c1", "c2"} in groups
-    assert {"c3"} in groups
+    assert {"c3"} not in groups  # A singleton remains an ungrouped Case.
 
 
 def test_merge_survives_repeated_discovery(repo):
@@ -290,27 +290,29 @@ def test_mechanism_rejection_blocks_promotion(repo):
             result.accepted = False
             return result
 
-    pid = discover(repo, Embedder(), RejectReviewer())[0]
-    assert repo.get_pattern(pid).status == "candidate"
+    assert discover(repo, Embedder(), RejectReviewer()) == []
+    assert repo.list_patterns() == []
 
 
-def test_case_needing_review_does_not_promote(repo):
+def test_case_needing_review_does_not_count_toward_promotion(repo):
     from baseline.discovery import discover
 
     case = repo.get_case("c0")
     case.review_state = "needs_review"
     repo.save_case(case)
     pid = discover(repo, Embedder(), Reviewer())[0]
-    assert repo.get_pattern(pid).status == "candidate"
+    assert repo.get_pattern(pid).status == "active"
+    assert {link.case_id for link in repo.get_pattern(pid).case_links} == {"c1", "c2", "c3"}
 
 
-def test_empty_pattern_text_defers_linked_component_but_not_other_cases(repo):
+def test_missing_actual_action_defers_linked_component_but_not_other_cases(repo):
     from baseline.discovery import discover
     from baseline.review import apply_feedback
 
     case = repo.get_case("c0")
-    case.pattern_text = "  "
-    repo.save_case(case)
+    claim = repo.get_claim(case.action_claim_ids[0])
+    claim.event_status = None
+    repo.save_claim(claim)
     apply_feedback(
         repo,
         FeedbackDTO(
@@ -320,22 +322,22 @@ def test_empty_pattern_text_defers_linked_component_but_not_other_cases(repo):
     ids = discover(repo, Embedder(), Reviewer())
     members = {link.case_id for pid in ids for link in repo.get_pattern(pid).case_links}
     assert members == {"c2", "c3"}
-    case.pattern_text = "共同方法"
-    repo.save_case(case)
+    claim.event_status = "actual"
+    repo.save_claim(claim)
     ids = discover(repo, Embedder(), Reviewer())
     groups = [{link.case_id for link in repo.get_pattern(pid).case_links} for pid in ids]
     assert any({"c0", "c1"} <= group for group in groups)
 
 
-def test_all_missing_pattern_text_retires_previously_active_patterns(repo):
+def test_all_missing_actual_actions_retires_previously_active_patterns(repo):
     from baseline.discovery import discover
 
     pid = discover(repo, Embedder(), Reviewer())[0]
-    for case in repo.list_cases():
-        case.pattern_text = ""
-        repo.save_case(case)
+    for claim in repo.list_claims():
+        claim.event_status = None
+        repo.save_claim(claim)
     assert discover(repo, Embedder(), Reviewer()) == []
-    assert repo.get_pattern(pid).status == "disputed"
+    assert repo.get_pattern(pid).status == "archived"
 
 
 @pytest.mark.parametrize(
@@ -370,6 +372,7 @@ def test_evidence_level_requires_reliable_observed_outcome(
         predicate="结果",
         object=EntityRef(text="上升"),
         modality=modality,
+        event_status="actual",
         causal_relation=relation,
         evidence=Evidence(quote=text if valid_quote else "不匹配", start=0, end=len(text)),
     )
@@ -424,13 +427,9 @@ def test_retracted_action_claims_cannot_support_active_pattern(repo):
     assert repo.get_pattern(pid).status == "active"
     for doc in repo.list_documents():
         repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[]))
-    assert discover(repo, Embedder(), Reviewer()) == [pid]
+    assert discover(repo, Embedder(), Reviewer()) == []
     pattern = repo.get_pattern(pid)
-    assert pattern.status == "candidate"
-    assert pattern.stats.distinct_origin_groups == 0
-    assert pattern.stats.distinct_primary_entities == 0
-    assert pattern.stats.cases_with_observed_outcomes == 0
-    assert pattern.stats.cases_without_outcomes == 0
+    assert pattern.status == "archived"
     assert len(pattern.case_links) == 4
 
 
@@ -454,6 +453,7 @@ def test_retracted_case_not_counted_even_if_outcome_remains_active(repo):
         object=EntityRef(text="增长"),
         modality="reported",
         causal_relation="supported_by_comparison",
+        event_status="actual",
         evidence=Evidence(quote=text, start=0, end=len(text)),
     )
     result_id = repo.save_extraction(ExtractionResult(document_id=doc.id, claims=[claim]))[0]
@@ -469,5 +469,55 @@ def test_retracted_case_not_counted_even_if_outcome_remains_active(repo):
     assert pattern.stats.cases_with_observed_outcomes == 0
     assert pattern.stats.cases_without_outcomes == 3
     assert pattern.evidence_level == "pattern_only"
-    assert pattern.status == "candidate"
-    assert {link.case_id for link in pattern.case_links} == {"c0", "c1", "c2", "c3"}
+    assert pattern.status == "active"
+    assert {link.case_id for link in pattern.case_links} == {"c1", "c2", "c3"}
+
+
+def test_reviewer_uses_final_members_including_counterexamples(repo):
+    from baseline.discovery import ReviewResult, discover
+    from baseline.review import apply_feedback
+
+    class MembershipReviewer:
+        def review(self, cases):
+            ids = {case.id for case in cases}
+            return ReviewResult(
+                name="成员描述", summary=",".join(sorted(ids)), mechanism="共同机制",
+                accepted="c0" not in ids and "c1" in ids,
+                statement=PatternStatement(actor="企业", action="采用共同方法", text="企业采用共同方法。"),
+                supporting_claim_ids={c.id: c.action_claim_ids for c in cases},
+            )
+
+    pid = discover(repo, Embedder(), Reviewer())[0]
+    for operation, case_id in [("exclude_case", "c0"), ("mark_counterexample", "c1")]:
+        apply_feedback(repo, FeedbackDTO(target_type="pattern", target_id=pid,
+                                        operation=operation, payload={"case_id": case_id}))
+    assert discover(repo, Embedder(), MembershipReviewer()) == [pid]
+    pattern = repo.get_pattern(pid)
+    assert pattern.status == "active"
+    assert pattern.summary == "c1,c2,c3"
+    assert {link.case_id: link.outcome for link in pattern.case_links}["c1"] == "against_effect"
+
+
+def test_all_excluded_keeps_identity_and_decisions_on_later_discovery(repo):
+    from baseline.discovery import discover
+    from baseline.review import apply_feedback
+
+    class NonemptyReviewer(Reviewer):
+        def review(self, cases):
+            assert cases
+            return super().review(cases)
+
+    pid = discover(repo, Embedder(), Reviewer())[0]
+    for case_id in ("c0", "c1", "c2", "c3"):
+        apply_feedback(repo, FeedbackDTO(target_type="pattern", target_id=pid,
+                                        operation="exclude_case", payload={"case_id": case_id}))
+    assert discover(repo, Embedder(), NonemptyReviewer()) == []
+    assert repo.get_pattern(pid).status == "archived"
+    assert discover(repo, Embedder(), NonemptyReviewer()) == []
+    links = {link.case_id: link.membership for link in repo.get_pattern(pid).case_links}
+    assert links == {"c0": "excluded", "c1": "excluded", "c2": "excluded", "c3": "excluded"}
+    for case_id in ("c0", "c1"):
+        apply_feedback(repo, FeedbackDTO(target_type="pattern", target_id=pid,
+                                        operation="include_case", payload={"case_id": case_id}))
+    assert discover(repo, Embedder(), NonemptyReviewer()) == [pid]
+    assert {link.case_id: link.membership for link in repo.get_pattern(pid).case_links}["c0"] == "member"

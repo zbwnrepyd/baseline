@@ -127,3 +127,82 @@ def test_reextraction_ambiguity_requires_review(repo):
     with pytest.raises(ValueError, match="ambiguous"):
         replay_upstream_feedback(repo)
     assert all(item.predicate == "采用" for item in repo.list_claims("doc"))
+
+
+def test_document_replay_ignores_other_documents_invalid_feedback(repo):
+    from baseline.review import apply_feedback, replay_upstream_feedback
+
+    repo, first_claim_id = repo
+    apply_feedback(
+        repo,
+        FeedbackDTO(
+            target_type="claim",
+            target_id=first_claim_id,
+            operation="correct_claim",
+            payload={"changes": {"predicate": "试用"}},
+        ),
+    )
+    first_claim = repo.get_claim(first_claim_id)
+    first_claim.id = None
+    first_claim.predicate = "采用"
+    repo.save_extraction(
+        ExtractionResult(document_id="doc", claims=[first_claim, first_claim.model_copy(deep=True)])
+    )
+
+    second_doc = repo.get_document("doc").model_copy(
+        update={"id": "other", "content_hash": "other-hash"}
+    )
+    repo.save_document(second_doc)
+    second_claim = first_claim.model_copy(deep=True, update={"document_id": "other"})
+    second_claim_id = repo.save_extraction(
+        ExtractionResult(document_id="other", claims=[second_claim])
+    )[0]
+    apply_feedback(
+        repo,
+        FeedbackDTO(
+            target_type="claim",
+            target_id=second_claim_id,
+            operation="correct_claim",
+            payload={"changes": {"predicate": "使用"}},
+        ),
+    )
+    second_claim = repo.get_claim(second_claim_id)
+    second_claim.id = None
+    second_claim.predicate = "采用"
+    repo.save_extraction(ExtractionResult(document_id="other", claims=[second_claim]))
+
+    replay_upstream_feedback(repo, "other")
+
+    assert repo.list_claims("other")[0].predicate == "使用"
+    with pytest.raises(ValueError, match="ambiguous"):
+        replay_upstream_feedback(repo, "doc")
+    with pytest.raises(ValueError, match="ambiguous"):
+        replay_upstream_feedback(repo)
+
+
+def test_document_replay_only_applies_its_origin_feedback(repo):
+    from baseline.review import apply_feedback, replay_upstream_feedback
+
+    repo, _ = repo
+    second_doc = repo.get_document("doc").model_copy(
+        update={"id": "other", "content_hash": "other-hash"}
+    )
+    repo.save_document(second_doc)
+    for document_id in ("doc", "other"):
+        apply_feedback(
+            repo,
+            FeedbackDTO(
+                target_type="document",
+                target_id=document_id,
+                operation="set_origin_group",
+                payload={"origin_group_id": f"verified-{document_id}"},
+            ),
+        )
+        document = repo.get_document(document_id)
+        document.origin_group_id = "old"
+        repo.update_document(document)
+
+    replay_upstream_feedback(repo, "other")
+
+    assert repo.get_document("other").origin_group_id == "verified-other"
+    assert repo.get_document("doc").origin_group_id == "old"

@@ -38,7 +38,8 @@ def test_demo_records_are_distinct_traceable_fixtures():
 def test_demo_vectors_known_and_unknown_text_rejected():
     from baseline.services.demo import DemoEmbedder, demo_records
 
-    texts = [record.fixture["case_drafts"][0]["pattern_text"] for record in demo_records()]
+    texts = [f"主体类型：company\n动作：发布\n对象：{record.fixture['claims'][0]['object']['text']}"
+             for record in demo_records()]
     embedder = DemoEmbedder()
     vectors = embedder.encode(texts)
     assert len(vectors) == len(texts)
@@ -53,7 +54,7 @@ def test_demo_reviewer_explicitly_labels_simulation():
 
     pattern_text = demo_records()[0].fixture["case_drafts"][0]["pattern_text"]
     result = DemoReviewer().review(
-        [CaseDTO(primary_entity_id="fictional", action="展示", pattern_text=pattern_text)]
+        [CaseDTO(primary_entity_id="fictional", subject_name="云杉盒子", action="展示", pattern_text=pattern_text)]
     )
     assert result.accepted
     assert "演示" in result.name

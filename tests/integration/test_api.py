@@ -245,6 +245,7 @@ def test_document_processing_explains_unbuilt_case_and_subject_feedback_rebuilds
     quote = "他们推出免费工具。"
     start = text.index(quote)
     claim = ClaimDTO(document_id=doc.id, subject=EntityRef(text="他们"), predicate="推出",
+                     event_status="actual",
                      object=EntityRef(text="免费工具"),
                      evidence=Evidence(quote=quote, start=start, end=start + len(quote)))
     draft = CaseDraft(subject_text="甲公司", action="推出免费工具", pattern_text="免费工具获客",
