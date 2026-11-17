@@ -2,15 +2,21 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from baseline.domain.models import (
+    BrowsePage,
     CaseDTO,
+    CaseSummaryDTO,
     ClaimDTO,
+    ClaimSummaryDTO,
     DocumentDTO,
     DocumentProcessingDTO,
+    DocumentSummaryDTO,
     EntityAliasDTO,
     EntityDTO,
     ExtractionResult,
     FeedbackDTO,
+    OriginGroupDTO,
     PatternDTO,
+    PatternSummaryDTO,
     StoredCaseDraft,
 )
 
@@ -28,6 +34,12 @@ class Repository(Protocol):
     def update_document(self, document: DocumentDTO) -> None: ...
     def get_document(self, document_id: str) -> DocumentDTO | None: ...
     def list_documents(self) -> list[DocumentDTO]: ...
+    def browse_library(
+        self, kind: str, query: str, limit: int, offset: int, *,
+        status: str | None = None, document_id: str | None = None,
+        claim_id: str | None = None, case_id: str | None = None,
+    ) -> BrowsePage[DocumentSummaryDTO | ClaimSummaryDTO | CaseSummaryDTO | PatternSummaryDTO]: ...
+    def browse_origin_groups(self, query: str, limit: int, offset: int) -> BrowsePage[OriginGroupDTO]: ...
     def save_extraction(self, result: ExtractionResult) -> list[str]: ...
     def list_claims(self, document_id: str | None = None) -> list[ClaimDTO]: ...
     def get_claim(self, claim_id: str) -> ClaimDTO | None: ...

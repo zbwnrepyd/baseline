@@ -1,0 +1,60 @@
+.library-page{max-width:1080px;margin:0 auto;color:#25332b;font-size:15px;line-height:1.6}
+
+/* Toolbar */
+.library-page .library-toolbar{display:flex;gap:12px;align-items:center;margin-bottom:16px}
+.library-page .library-search{flex:1;display:flex;gap:8px;align-items:center;min-width:0}
+.library-page .library-search input{flex:1;min-width:0;font-size:15px;padding:9px 12px;border:1px solid #dce5dd;border-radius:5px;background:#fff;color:#26392e}
+.library-page .library-search input::placeholder{color:#a0aca3}
+.library-page .library-clear{border:0;background:none;padding:0 2px;color:#366c50;font-size:13px;white-space:nowrap}
+.library-page .library-clear:hover:not(:disabled){background:none;text-decoration:underline}
+.library-page .library-discover{padding:9px 18px;border-radius:5px;font-size:13px;font-weight:600;background:#245b42;border-color:#245b42;color:#fff;white-space:nowrap}
+.library-page .library-discover:hover:not(:disabled){background:#194a34;border-color:#194a34}
+.library-page .library-discover:disabled{cursor:default;opacity:.5}
+
+.library-page .library-discover-error{margin:-6px 0 14px;font-size:13px;color:#a35b46}
+
+/* Fetch error */
+.library-page .library-error{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 16px;border:1px solid #e8cfc4;border-radius:5px;background:#f8ebe6;color:#8b4435;font-size:13px;margin-bottom:16px}
+.library-page .library-error p{flex:1;white-space:pre-wrap;overflow-wrap:anywhere}
+.library-page .library-error button{border-color:#d6a89a;color:#8b4435;background:#fff;flex-shrink:0}
+.library-page .library-error button:hover:not(:disabled){background:#f6e3dc;border-color:#c99a8a}
+
+/* Summary + pagination */
+.library-page .library-summary{margin-bottom:8px}
+.library-page .library-count{color:#77847c;font-size:13px}
+
+.library-page .library-pagination{display:flex;align-items:center;gap:10px;margin-top:16px}
+.library-page .library-pagination button{padding:6px 13px;font-size:13px;border-radius:5px;border-color:#d6e0d8;color:#5a6c5e;background:#fff}
+.library-page .library-pagination button:hover:not(:disabled){background:#f0f5f1;border-color:#8eaa99}
+.library-page .library-page-indicator{font-size:13px;color:#77847c}
+
+/* Rows */
+.library-page .library-rows{list-style:none;margin:0;padding:0;border-top:1px solid #dce5dd}
+.library-page .library-row{padding:16px 2px;border-bottom:1px solid #e4ebe5}
+.library-page .library-row-title{display:block;width:100%;border:0;background:none;padding:0;text-align:left;color:#366c50;font-size:15px;font-weight:600;line-height:1.7}
+.library-page .library-row-title:hover:not(:disabled){background:none;text-decoration:underline;text-underline-offset:3px;color:#245b42}
+.library-page .library-row-title .library-predicate{color:#26392e;font-weight:400}
+.library-page .library-row-title .original{display:inline;margin-left:6px;font-size:11px;color:#819087;font-weight:400}
+.library-page .library-row-preview{margin-top:5px;font-size:13px;color:#819087;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.library-page .library-pattern-name{display:inline-block;margin-top:5px;font-size:12px;color:#819087}
+.library-page .library-row-meta{display:flex;align-items:center;flex-wrap:wrap;gap:7px 14px;margin-top:9px;font-size:12px;color:#77847c}
+.library-page .library-meta{display:inline-flex;align-items:center;gap:5px}
+.library-page .library-meta-label{color:#97a49a}
+.library-page .library-inline-link{border:0;background:none;padding:0;color:#366c50;font-size:12px;text-align:left}
+.library-page .library-inline-link:hover:not(:disabled){background:none;text-decoration:underline;text-underline-offset:2px}
+.library-page .library-row-quote{margin-top:8px;font-size:13px;color:#819087;line-height:1.7;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.library-page .library-row-promotion{margin-top:8px;font-size:12px;color:#77847c;line-height:1.6}
+
+/* Empty + out-of-range */
+.library-page .empty{border:1px solid #dce5dd;border-radius:5px}
+.library-page .library-empty-hint{display:block;margin-top:4px;color:#97a49a}
+.library-page .library-out-of-range{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:22px 18px;border:1px solid #dce5dd;border-radius:5px;background:#fff;color:#77847c;font-size:13px}
+.library-page .library-out-of-range button{padding:6px 13px;font-size:13px;border-radius:5px;border-color:#d6e0d8;color:#5a6c5e;background:#fff;flex-shrink:0}
+.library-page .library-out-of-range button:hover:not(:disabled){background:#f0f5f1;border-color:#8eaa99}
+
+@media(max-width:700px){
+  .library-page{font-size:14px}
+  .library-page .library-toolbar{flex-direction:column;align-items:stretch}
+  .library-page .library-discover{width:100%}
+  .library-page .library-row-meta{row-gap:6px}
+}

@@ -9,6 +9,12 @@ class QueryService:
     def list_documents(self) -> list[DocumentDTO]:
         return self.repository.list_documents()
 
+    def browse_library(self, kind: str, query: str, limit: int, offset: int, **filters):
+        return self.repository.browse_library(kind, query, limit, offset, **filters)
+
+    def browse_origin_groups(self, query: str, limit: int, offset: int):
+        return self.repository.browse_origin_groups(query, limit, offset)
+
     def get_document(self, document_id: str) -> DocumentDTO:
         document = self.repository.get_document(document_id)
         if document is None:

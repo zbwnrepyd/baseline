@@ -279,6 +279,71 @@ class PatternDTO(BaseModel):
     superseded_by: str | None = None
 
 
+class DocumentSummaryDTO(BaseModel):
+    id: str
+    title: str
+    preview: str
+    status: str
+    error: str | None
+    source_url: str | None
+    source_kind: str
+    extraction_mode: Literal["fixture", "live"] | None
+    origin_group_id: str | None
+    origin_group_title: str | None
+    ingested_at: datetime
+    claim_count: int
+    case_count: int
+
+
+class ClaimSummaryDTO(BaseModel):
+    id: str
+    document_id: str
+    document_title: str
+    subject: EntityRef
+    predicate: str
+    object: EntityRef
+    modality: str
+    event_status: str | None
+    event_time: str | None
+    evidence_quote: str
+    review_state: str
+
+
+class CaseSummaryDTO(BaseModel):
+    id: str
+    subject_name: str
+    action: str
+    target: str | None
+    outcome_summary: str | None
+    review_state: str
+
+
+class PatternSummaryDTO(BaseModel):
+    id: str
+    name: str
+    statement_text: str | None
+    actor: str | None
+    subject_names: list[str]
+    status: str
+    evidence_level: str
+    case_count: int
+    stats: PatternStats
+    promotion_checks: list[PromotionCheck]
+
+
+class OriginGroupDTO(BaseModel):
+    id: str
+    title: str
+
+
+class BrowsePage[T](BaseModel):
+    items: list[T]
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+
+
 class FeedbackDTO(BaseModel):
     id: str = Field(default_factory=new_id)
     target_type: Literal["claim", "entity", "document", "case", "pattern"]

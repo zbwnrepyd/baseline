@@ -99,9 +99,12 @@ class CommandService:
             if text:
                 raise ValueError("provide either text or a URL")
             return import_url(self.repository, url)
-        if not title or not text:
-            raise ValueError("title and text are required")
-        return import_text(self.repository, title, text, source_url)
+        if not text or not text.strip():
+            raise ValueError("text is required")
+        resolved_title = (title or "").strip()
+        if not resolved_title:
+            resolved_title = next(line.strip() for line in text.splitlines() if line.strip())[:40]
+        return import_text(self.repository, resolved_title, text, source_url)
 
     def invalidate_patterns(self, pattern_ids: set[str] | None = None) -> None:
         for pattern in self.repository.list_patterns():

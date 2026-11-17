@@ -6,14 +6,23 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from baseline.domain.models import (
+    BrowsePage,
     CaseDTO,
+    CaseSummaryDTO,
     ClaimDTO,
+    ClaimSummaryDTO,
     DocumentDTO,
+    DocumentSummaryDTO,
     EntityAliasDTO,
     EntityDTO,
+    EntityRef,
     ExtractionResult,
     FeedbackDTO,
+    OriginGroupDTO,
     PatternDTO,
+    PatternStats,
+    PatternSummaryDTO,
+    PromotionCheck,
     StoredCaseDraft,
     StoredClaimRef,
     new_id,
@@ -30,6 +39,7 @@ class SQLiteRepository:
     def _session(self) -> Iterator[sqlite3.Connection]:
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
+        db.create_function("casefold_text", 1, lambda value: value.casefold() if isinstance(value, str) else "")
         db.execute("PRAGMA foreign_keys = ON")
         try:
             with db:
@@ -140,6 +150,143 @@ class SQLiteRepository:
 
     def list_documents(self) -> list[DocumentDTO]:
         return self._list("documents", DocumentDTO)
+
+    def browse_library(
+        self, kind: str, query: str, limit: int, offset: int, *,
+        status: str | None = None, document_id: str | None = None,
+        claim_id: str | None = None, case_id: str | None = None,
+    ) -> BrowsePage[DocumentSummaryDTO | ClaimSummaryDTO | CaseSummaryDTO | PatternSummaryDTO]:
+        tables = {"documents": "documents", "claims": "claims", "cases": "cases", "patterns": "patterns"}
+        table = tables[kind]
+        conditions = []
+        values: list[object] = []
+        if kind == "claims":
+            conditions.append("t.active = 1")
+        if kind == "cases":
+            conditions.append("COALESCE(json_extract(t.payload, '$.status'), 'active') = 'active'")
+        if kind == "patterns" and status is None:
+            conditions.append("t.status NOT IN ('archived', 'superseded')")
+        if status:
+            conditions.append("json_extract(t.payload, '$.status') = ?")
+            values.append(status)
+        if document_id:
+            conditions.append(
+                "t.document_id = ?" if kind == "claims" else
+                "EXISTS (SELECT 1 FROM case_claims cc JOIN claims c ON c.id = cc.claim_id "
+                "WHERE cc.case_id = t.id AND cc.role = 'action' AND c.active = 1 AND c.document_id = ?)"
+            )
+            values.append(document_id)
+        if claim_id:
+            conditions.append("EXISTS (SELECT 1 FROM case_claims cc WHERE cc.case_id = t.id AND cc.claim_id = ?)")
+            values.append(claim_id)
+        if case_id:
+            conditions.append("EXISTS (SELECT 1 FROM pattern_cases pc WHERE pc.pattern_id = t.id "
+                              "AND pc.case_id = ? AND pc.membership = 'member')")
+            values.append(case_id)
+        if query.strip():
+            fields = {
+                "documents": ("title", "source_url", "normalized_text"),
+                "claims": ("subject.text", "subject.resolved_name", "predicate", "object.text",
+                           "object.resolved_name", "evidence.quote"),
+                "cases": ("subject_name", "action", "target", "outcome_summary"),
+                "patterns": ("name", "summary", "statement.text", "statement.actor"),
+            }
+            checks = [f"instr(casefold_text(json_extract(t.payload, '$.{field}')), ?) > 0"
+                      for field in fields[kind]]
+            if kind == "patterns":
+                checks += [
+                    ("EXISTS (SELECT 1 FROM json_each(t.payload, '$.generated_tags') tag "
+                     "WHERE instr(casefold_text(tag.value), ?) > 0)"),
+                    ("EXISTS (SELECT 1 FROM json_each(t.payload, '$.witnesses') witness "
+                     "WHERE instr(casefold_text(json_extract(witness.value, '$.subject_name')), ?) > 0)"),
+                ]
+            conditions.append("(" + " OR ".join(checks) + ")")
+            values.extend([query.strip().casefold()] * len(checks))
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        order = "json_extract(t.payload, '$.ingested_at') DESC, t.id DESC" if kind == "documents" else "t.rowid, t.id"
+        projections = {
+            "documents": """t.id, json_extract(t.payload,'$.title') AS title,
+                substr(json_extract(t.payload,'$.normalized_text'),1,120) AS preview,
+                json_extract(t.payload,'$.status') AS status, json_extract(t.payload,'$.error') AS error,
+                t.source_url, json_extract(t.payload,'$.source_kind') AS source_kind,
+                json_extract(t.payload,'$.extraction_mode') AS extraction_mode,
+                json_extract(t.payload,'$.origin_group_id') AS origin_group_id,
+                (SELECT json_extract(d.payload,'$.title') FROM documents d
+                 WHERE json_extract(d.payload,'$.origin_group_id') = json_extract(t.payload,'$.origin_group_id')
+                 ORDER BY d.rowid LIMIT 1) AS origin_group_title,
+                json_extract(t.payload,'$.ingested_at') AS ingested_at,
+                (SELECT count(*) FROM claims c WHERE c.document_id=t.id AND c.active=1) AS claim_count,
+                (SELECT count(DISTINCT cc.case_id) FROM case_claims cc
+                 JOIN claims c ON c.id=cc.claim_id JOIN cases cs ON cs.id=cc.case_id
+                 WHERE c.document_id=t.id AND c.active=1 AND cc.role='action'
+                 AND COALESCE(json_extract(cs.payload,'$.status'),'active')='active') AS case_count""",
+            "claims": """t.id, t.document_id, json_extract(d.payload,'$.title') AS document_title,
+                json_extract(t.payload,'$.subject') AS subject, json_extract(t.payload,'$.predicate') AS predicate,
+                json_extract(t.payload,'$.object') AS object, json_extract(t.payload,'$.modality') AS modality,
+                json_extract(t.payload,'$.event_status') AS event_status, json_extract(t.payload,'$.event_time') AS event_time,
+                json_extract(t.payload,'$.evidence.quote') AS evidence_quote,
+                json_extract(t.payload,'$.review_state') AS review_state""",
+            "cases": """t.id, json_extract(t.payload,'$.subject_name') AS subject_name,
+                json_extract(t.payload,'$.action') AS action, json_extract(t.payload,'$.target') AS target,
+                json_extract(t.payload,'$.outcome_summary') AS outcome_summary,
+                json_extract(t.payload,'$.review_state') AS review_state""",
+            "patterns": """t.id, json_extract(t.payload,'$.name') AS name,
+                json_extract(t.payload,'$.statement.text') AS statement_text,
+                json_extract(t.payload,'$.statement.actor') AS actor, t.status,
+                json_extract(t.payload,'$.evidence_level') AS evidence_level,
+                (SELECT count(*) FROM pattern_cases pc WHERE pc.pattern_id=t.id AND pc.membership='member') AS case_count,
+                json_extract(t.payload,'$.stats') AS stats,
+                json_extract(t.payload,'$.promotion_checks') AS promotion_checks""",
+        }
+        join = " JOIN documents d ON d.id=t.document_id" if kind == "claims" else ""
+        with self._session() as db:
+            total = db.execute(f"SELECT count(*) FROM {table} t{join}{where}", values).fetchone()[0]
+            rows = db.execute(
+                f"SELECT {projections[kind]} FROM {table} t{join}{where} ORDER BY {order} LIMIT ? OFFSET ?",
+                [*values, limit, offset],
+            ).fetchall()
+            items = []
+            for row in rows:
+                data = dict(row)
+                if kind == "documents":
+                    items.append(DocumentSummaryDTO(**data))
+                elif kind == "claims":
+                    data["subject"] = EntityRef.model_validate_json(data["subject"])
+                    data["object"] = EntityRef.model_validate_json(data["object"])
+                    items.append(ClaimSummaryDTO(**data))
+                elif kind == "cases":
+                    items.append(CaseSummaryDTO(**data))
+                else:
+                    witnesses = db.execute(
+                        "SELECT value FROM patterns, json_each(patterns.payload,'$.witnesses') WHERE patterns.id=?",
+                        (data["id"],),
+                    ).fetchall()
+                    subjects = {}
+                    for witness_row in witnesses:
+                        witness = json.loads(witness_row[0])
+                        if witness.get("evidence_quote") and witness.get("subject_name"):
+                            key = witness.get("subject_entity_id") or witness["subject_name"]
+                            subjects.setdefault(key, witness["subject_name"])
+                    data["subject_names"] = list(subjects.values())
+                    data["stats"] = PatternStats.model_validate_json(data["stats"] or "{}")
+                    data["promotion_checks"] = [PromotionCheck.model_validate(item) for item in json.loads(data["promotion_checks"] or "[]")]
+                    items.append(PatternSummaryDTO(**data))
+        return BrowsePage(items=items, total=total, limit=limit, offset=offset, has_more=offset + len(items) < total)
+
+    def browse_origin_groups(self, query: str, limit: int, offset: int) -> BrowsePage[OriginGroupDTO]:
+        base = """SELECT json_extract(payload,'$.origin_group_id') AS id,
+                    min(json_extract(payload,'$.title')) AS title
+                  FROM documents
+                  WHERE json_extract(payload,'$.origin_group_id') IS NOT NULL
+                    AND (instr(casefold_text(json_extract(payload,'$.title')),?) > 0
+                      OR instr(casefold_text(json_extract(payload,'$.origin_group_id')),?) > 0)
+                  GROUP BY json_extract(payload,'$.origin_group_id')"""
+        with self._session() as db:
+            needle = query.strip().casefold()
+            total = db.execute(f"SELECT count(*) FROM ({base})", (needle, needle)).fetchone()[0]
+            rows = db.execute(f"{base} ORDER BY title, id LIMIT ? OFFSET ?", (needle, needle, limit, offset)).fetchall()
+        items = [OriginGroupDTO(**dict(row)) for row in rows]
+        return BrowsePage(items=items, total=total, limit=limit, offset=offset, has_more=offset + len(items) < total)
 
     @staticmethod
     def _claim_key(claim: ClaimDTO) -> tuple:

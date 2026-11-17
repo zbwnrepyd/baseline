@@ -4,9 +4,9 @@
 
 ## 当前界面与已保存结果
 
-Web 以文档、Claim、Case 和 Pattern / Baseline 平级展示，每行一个对象。选中对象后，关联 Case、Claim 和原文可同时保留；文档处理后直接显示产物与未形成 Case 的原因。Claim 可修正解析主体并保留原文称呼，来源确认和模式成员反馈放在对应对象中。
+Web 采用采集优先界面：打开默认进入「收集材料」首页，粘贴一段话、文章或公开链接即可「保存并提取」或「仅保存」，标题自动取首行、来源选填；最近收集与处理状态显示在首页下方。左侧浅导航分「资料库」（资料、陈述 Claim）与「研究结果」（案例 Case、模式 / Baseline）。列表每页 20 条分页，关键词与页码保留在地址中；点击对象进入占满主区的独立详情页——资料按「提取结果／原文／处理与来源」页签阅读，长文连续阅读、证据按需定位，模式可穿透到案例、陈述与原文。Claim 可修正解析主体并保留原文称呼，来源确认和模式成员反馈放在对应对象中。
 
-原资料库为 `data/core-chain.sqlite3`，保留以下 2026-11-16 核对状态。本轮语义修复的已运行入口为 <http://127.0.0.1:15176/?view=patterns>，使用下文的独立验收库；原库未重抽、未改写。
+现役资料库为 `data/core-chain.sqlite3`，保留以下 2026-11-16 核对状态。日常入口为 <http://127.0.0.1:15176/>（默认打开采集首页，左侧导航进入各列表）。下文的语义验收库是另一份独立数据库。
 
 | 对象 | 已保存状态 |
 |---|---|
@@ -16,14 +16,14 @@ Web 以文档、Claim、Case 和 Pattern / Baseline 平级展示，每行一个�
 
 19 篇正文与 `data/sample/` 文件逐一匹配。文件夹不会被自动扫描，放入文件后仍须导入。已处理的吴恩达文章使用 v3 提示词抽取，并保留一次主体修正及原文证据；另外 18 篇仅完成导入。启动或刷新服务只读取已有结果，点击处理才调用模型。
 
-如需查看原资料库，在两个终端分别运行，打开 <http://127.0.0.1:15174/?view=documents>：
+如需启动现役资料库，在两个终端分别运行，打开 <http://127.0.0.1:15176/>（默认采集首页，左侧导航进入资料列表）：
 
 ```bash
-BASELINE_DB_PATH=data/core-chain.sqlite3 uv run --env-file .env --extra discovery baseline serve-api --port 18001
+BASELINE_DB_PATH=data/core-chain.sqlite3 uv run --env-file .env --extra discovery baseline serve-api --port 18003
 ```
 
 ```bash
-VITE_API_URL=http://127.0.0.1:18001 npm --prefix web run dev -- --host 127.0.0.1 --port 15174
+VITE_API_URL=http://127.0.0.1:18003 npm --prefix web run dev -- --host 127.0.0.1 --port 15176
 ```
 
 批量抽取和全库发现分别执行；前一命令会把待处理正文发送至已配置的模型服务：
@@ -45,14 +45,14 @@ BASELINE_DB_PATH=data/core-chain.sqlite3 uv run --env-file .env --extra discover
 
 旧验收库 `data/validation-2026-11-16.sqlite3` 保留修复前的 164 Claim、44 Case、37 个候选，其中 31 个是单案例，另有复核拒绝仍保存的问题。这是历史缺陷样本，不能作为 37 个有效模式使用；当时的实验过程见[处理链路交接](docs/handoffs/2026-11-16-processing-repair.md)。
 
-验收入口：<http://127.0.0.1:15176/?view=documents>。如需重启，在项目根目录分别运行：
+如需单独查看这份验收库，可在不同端口启动，打开 <http://127.0.0.1:15178/>：
 
 ```bash
-BASELINE_DB_PATH=data/semantics-2026-11-16.sqlite3 uv run --env-file .env --extra discovery baseline serve-api --port 18003
+BASELINE_DB_PATH=data/semantics-2026-11-16.sqlite3 uv run --env-file .env --extra discovery baseline serve-api --port 18004
 ```
 
 ```bash
-VITE_API_URL=http://127.0.0.1:18003 npm --prefix web run dev -- --host 127.0.0.1 --port 15176
+VITE_API_URL=http://127.0.0.1:18004 npm --prefix web run dev -- --host 127.0.0.1 --port 15178
 ```
 
 抽取结果保存后，重新发现不会再次抽取文章：
@@ -120,6 +120,7 @@ uv run --env-file .env baseline serve-api
 - `uv run baseline discover --mode live`：对已有案例发现模式。
 - `uv run baseline serve-mcp`：启动标准输入输出 MCP 服务，支持输入并处理资料、显式发现模式、读取对象与证据。
 - 本地 API 文档：启动后访问 `http://127.0.0.1:8000/docs`。
+- 分页列表与来源选项：`GET /api/library/{kind}`（`documents|claims|cases|patterns`）与 `GET /api/origin-groups`，返回 `{items, total, limit, offset, has_more}` 摘要分页，不返回原文全文或 witness 全量；打开详情用原 `/api/{kind}/{id}` 读取全文。
 - 检查：`uv run pytest -q`、`uv run ruff check .`、`npm run build --prefix web`。
 
 人工标记排除、重新纳入、反例、重命名，以及模式级合并/拆分等决定会保存并在重新发现时重放。案例级结构操作可用 `GET /api/cases/{id}/drafts` 查看草稿，向 `POST /api/feedback` 提交：合并以保留 Case 为 target，使用 `operation=merge_cases` 与 `payload={"case_id":"被合并 Case 的 ID"}`；拆分使用 `operation=split_case` 与 `payload={"draft_ids":["迁出草稿 ID"]}`。来源分组须经过人工确认；未知来源不会自动算作独立信源。Web 文档详情可确认独立来源或选择与另一文档同源；API 也可用 `POST /api/feedback` 提交 `{"target_type":"document","target_id":"文档 ID","operation":"set_origin_group","payload":{"origin_group_id":"人工确认的原始来源 ID"}}`，然后重新运行发现；同一原始来源应使用相同 ID。陈述有来源不代表内容已证实，模式晋级也不证明效果或因果关系。
@@ -144,7 +145,7 @@ uv run --env-file .env baseline serve-api
 
 输入或处理发生部分错误时，MCP 会保留已导入文档和已有产物，调用方须检查结果中的 `errors`；批量证据也分别返回 `results` 与 `errors`。HTTP 的 `POST /api/process` 部分失败返回 422，其 `detail` 包含完整处理报告；`GET /api/claims/{id}` 和 `POST /api/evidence/batch` 可读取 Claim 和批量证据。
 
-MCP 的 `search_cases`、`search_baselines` 支持 `limit`、`offset` 并返回 `has_more`；HTTP 的 Case 和 Pattern 列表同样支持分页，Web 会读取全部页。
+MCP 的 `search_cases`、`search_baselines` 支持 `limit`、`offset` 并返回 `has_more`；Web 列表使用 `/api/library/{kind}` 按页读取摘要，详情按需读取。
 
 模式状态 `needs_recompute` 表示待重新计算，`disputed` 表示有争议或无法唯一确定后继。旧数据库中的 `disputed` 曾同时表示两种情况，需重新发现或人工检查，无法可靠自动区分。
 

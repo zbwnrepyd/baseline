@@ -7,12 +7,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from baseline.domain.models import (
+    BrowsePage,
     CaseDTO,
+    CaseSummaryDTO,
     ClaimDTO,
+    ClaimSummaryDTO,
     DocumentDTO,
     DocumentProcessingDTO,
+    DocumentSummaryDTO,
     FeedbackDTO,
+    OriginGroupDTO,
     PatternDTO,
+    PatternSummaryDTO,
     StoredCaseDraft,
 )
 from baseline.domain.ports import Repository
@@ -58,6 +64,29 @@ def create_app(repository: Repository | None = None) -> FastAPI:
     @app.get("/api/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/library/{kind}", response_model=BrowsePage[
+        DocumentSummaryDTO | ClaimSummaryDTO | CaseSummaryDTO | PatternSummaryDTO
+    ])
+    def browse_library(
+        kind: Literal["documents", "claims", "cases", "patterns"], query: str = "",
+        limit: int = Query(default=20, ge=1, le=100), offset: int = Query(default=0, ge=0),
+        status: str | None = None, document_id: str | None = None,
+        claim_id: str | None = None, case_id: str | None = None,
+    ):
+        filters = {"status": status, "document_id": document_id, "claim_id": claim_id, "case_id": case_id}
+        allowed = {"documents": {"status"}, "claims": {"document_id"},
+                   "cases": {"document_id", "claim_id"}, "patterns": {"status", "case_id"}}
+        if any(value is not None and key not in allowed[kind] for key, value in filters.items()):
+            raise HTTPException(status_code=400, detail="filter is not supported for this list")
+        return service.browse_library(kind, query, limit, offset, **filters)
+
+    @app.get("/api/origin-groups", response_model=BrowsePage[OriginGroupDTO])
+    def browse_origin_groups(
+        query: str = "", limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+    ):
+        return service.browse_origin_groups(query, limit, offset)
 
     @app.get("/api/documents", response_model=list[DocumentDTO])
     def list_documents() -> list[DocumentDTO]:

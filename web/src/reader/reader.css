@@ -1,0 +1,54 @@
+/* Reader page — single full-width reading view for Document / Claim / Case / Pattern.
+   Scoped entirely under .reader-page; reuses shared .badge/.link/.detail-section/... from style.css. */
+.reader-page { max-width: 860px; margin: 0 auto; padding: 24px 0 72px; color: #25332b; font-size: 15px; line-height: 1.8; }
+
+/* Toolbar */
+.reader-page .reader-toolbar { display: flex; align-items: center; gap: 16px; padding-bottom: 18px; border-bottom: 1px solid #e4ebe5; margin-bottom: 20px; }
+.reader-page .reader-back { border: 0; background: none; padding: 0; color: #366c50; font-size: 14px; font-weight: 600; }
+.reader-page .reader-back:hover:not(:disabled) { background: none; text-decoration: underline; text-underline-offset: 3px; border: 0; }
+.reader-page .reader-kind { color: #77847c; font-size: 12px; font-weight: 600; letter-spacing: .14em; }
+.reader-page .reader-toolbar .reader-process { margin-left: auto; }
+
+.reader-page .reader-process { background: #245b42; border-color: #245b42; color: #fff; padding: 8px 18px; border-radius: 5px; font-size: 13px; font-weight: 600; }
+.reader-page .reader-process:hover:not(:disabled) { background: #194a34; border-color: #194a34; }
+
+/* Header */
+.reader-page .reader-header h2 { font-size: 27px; line-height: 1.4; color: #26392e; font-weight: 650; letter-spacing: .01em; }
+.reader-page .reader-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; color: #77847c; font-size: 13px; }
+
+/* Links inside reader */
+.reader-page .link { color: #366c50; }
+.reader-page .link:hover:not(:disabled) { color: #245b42; }
+
+/* Tabs */
+.reader-page .reader-tabs { display: flex; gap: 0; margin-top: 22px; border-bottom: 1px solid #dce5dd; }
+.reader-page .reader-tab { border: 0; background: none; border-radius: 0; padding: 10px 18px 11px; color: #819087; font-size: 14px; border-bottom: 2px solid transparent; }
+.reader-page .reader-tab:hover:not(:disabled) { background: none; color: #366c50; }
+.reader-page .reader-tab.active { color: #245b42; font-weight: 600; border-bottom-color: #245b42; }
+
+/* Body */
+.reader-page .reader-body { padding-top: 6px; }
+.reader-page .reader-summary { font-size: 14px; color: #51675a; }
+.reader-page .reader-secondary { color: #77847c; }
+.reader-page .reader-working { color: #8c792e; }
+.reader-page .reader-notice { color: #4b7b5b; font-size: 13px; margin-top: 12px; }
+.reader-page .reader-process-message { margin-top: 12px; }
+.reader-page .reader-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+
+/* Facts rows (处理与来源) */
+.reader-page .reader-facts { display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; margin: 0; font-size: 14px; }
+.reader-page .reader-facts dt { color: #819087; font-size: 13px; }
+.reader-page .reader-facts dd { margin: 0; overflow-wrap: anywhere; }
+
+/* Section headings tuned for full-page reading */
+.reader-page .detail-section h3 { font-size: 15px; color: #2b4133; }
+.reader-page .detail-section h3 small { color: #819087; }
+
+/* Full-page reading: no nested vertical scroll windows */
+.reader-page .original-text { max-height: none; overflow: visible; }
+
+@media (max-width: 700px) {
+  .reader-page { padding: 8px 0 56px; }
+  .reader-page .reader-header h2 { font-size: 22px; }
+  .reader-page .reader-tab { padding: 9px 12px 10px; }
+}

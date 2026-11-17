@@ -1,5 +1,6 @@
 export type Mode = 'fixture' | 'live'
 export type Page = 'documents' | 'claims' | 'cases' | 'patterns'
+export type View = Page | 'capture'
 
 export type EntityRef = {
   text: string
@@ -114,11 +115,78 @@ export type DocumentProcessing = {
 }
 
 export type ProcessResult = DocumentProcessing & { mode: Mode; errors?: unknown[] }
-export type Evidence = { context: string | null; published_at: string | null }
+export type Evidence = {
+  claim_id: string
+  document_id: string
+  title: string
+  source_url: string | null
+  published_at: string | null
+  quote: string
+  start: number | null
+  end: number | null
+  context: string | null
+  review_state: string
+}
 
 export type DetailRoute = {
   kind: 'document' | 'claim' | 'case' | 'pattern'
   id: string
-  scrollTop: number
+  scrollTop?: number
   claimId?: string
+}
+
+export type BrowsePage<T> = { items: T[]; total: number; limit: number; offset: number; has_more: boolean }
+export type DocumentSummary = {
+  id: string; title: string; preview: string; status: string; error: string | null
+  source_url: string | null; source_kind: string; extraction_mode: Mode | null
+  origin_group_id: string | null; origin_group_title: string | null; ingested_at: string
+  claim_count: number; case_count: number
+}
+export type ClaimSummary = {
+  id: string; document_id: string; document_title: string; subject: EntityRef; predicate: string
+  object: EntityRef; modality: string; event_status: string | null; event_time: string | null
+  evidence_quote: string; review_state: string
+}
+export type CaseSummary = {
+  id: string; subject_name: string; action: string; target: string | null
+  outcome_summary: string | null; review_state: string
+}
+export type PatternSummary = {
+  id: string; name: string; statement_text: string | null; actor: string | null
+  subject_names: string[]; status: string; evidence_level: string; case_count: number
+  stats: Pattern['stats']; promotion_checks: PromotionCheck[]
+}
+export type CaptureInput =
+  | { kind: 'text'; text: string; title?: string; source_url?: string }
+  | { kind: 'url'; url: string }
+export type ProcessingAttempt = {
+  state: 'running' | 'succeeded' | 'failed'; error?: string; report?: DocumentProcessing
+}
+export type OriginGroup = { id: string; title: string }
+
+export type CapturePageProps = {
+  recent: DocumentSummary[]
+  attempts: Record<string, ProcessingAttempt>
+  onImport: (input: CaptureInput, extract: boolean) => Promise<Doc>
+  onOpenDocument: (id: string) => void
+  onRetry: (id: string) => void
+}
+
+export type LibraryPageProps = {
+  kind: Page
+  query: string
+  page: number
+  onNavigate: (patch: { query?: string; page?: number }) => void
+  onOpen: (kind: DetailRoute['kind'], id: string, claimId?: string) => void
+  onDiscover: () => Promise<void>
+}
+
+export type ReaderPageProps = {
+  route: DetailRoute
+  onOpen: (kind: DetailRoute['kind'], id: string, claimId?: string) => void
+  onBack: () => void
+  onProcess: (documentId: string) => Promise<ProcessResult>
+  onDiscover: () => Promise<void>
+  attempts: Record<string, ProcessingAttempt>
+  onChanged: () => void
 }

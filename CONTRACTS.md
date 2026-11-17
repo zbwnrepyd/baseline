@@ -293,6 +293,8 @@ Contract Freeze 后：
 - `must_link` 和 `cannot_link` 对最终结果生效；按 must-link 连通分量处理 cannot-link。真正冲突会报错并要求审核；当前没有单独审核队列。Claim/实体、Case、Pattern 各阶段消费前应用对应反馈，统计和晋级在最终反馈后执行。
 - `QueryService` 支持 `get_baseline` 及 Pattern 状态、Case 主体筛选；MCP 支持输入处理、发现和读取。HTTP API 以 Pydantic DTO 导出 OpenAPI，前端不直接访问存储。错误通过非成功状态码返回可读信息。
 - HTTP 路由和字段以运行服务生成的 `/docs`、`/openapi.json` 为准。正文和 URL 可通过 HTTP 导入；文件上传及 CSV HTTP 接口尚未实现。
+- 列表读取新增 `GET /api/library/{kind}`（`kind=documents|claims|cases|patterns`）与 `GET /api/origin-groups`，返回统一分页外壳 `BrowsePage<T> = {items, total, limit, offset, has_more}`；摘要 DTO 为 `DocumentSummaryDTO`、`ClaimSummaryDTO`、`CaseSummaryDTO`、`PatternSummaryDTO` 和 `OriginGroupDTO`，不返回原文全文或 witness 全量，筛选与计数在 SQLite 内完成。旧 `/api/documents`、`/api/claims`、`/api/cases`、`/api/patterns` 返回结构与 MCP 保持可用。
+- 文档关联 Case 的列表及计数以当前有效的行动 Claim 关系为准；按 Case 查关联 Pattern 仅返回 `membership=member`。列表检索匹配展示字段的实际文本并使用 Unicode casefold，不匹配 JSON 转义表示。
 - 反馈 P0 包括原 §2.4 的操作、`set_origin_group`、`include_case`。`rename`、`retag`、`mark_case_counterexample`、`mark_case_irrelevant`、`mark_case_support` 分别映射到 `rename_pattern`、`retag_pattern`、`mark_counterexample`、`exclude_case`、`include_case`。
 
 

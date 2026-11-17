@@ -10,7 +10,7 @@ export function eventStatusLabel(status?: string | null): string
 export function caseClaimGroups(item: Case): { role: string; label: string; ids: string[] }[]
 export function caseIncludesClaim(item: Case, claimId: string): boolean
 export function promotionCheckText(check: PromotionCheck): string
-export function promotionMissing(pattern: Pattern): string
+export function promotionMissing(pattern: { status: string; promotion_checks?: PromotionCheck[] | null }): string
 export function originLabel(doc: Doc, docs: Doc[]): string
 export function confirmedOrigins(docs: Doc[], currentId: string): { id: string; title: string }[]
 
