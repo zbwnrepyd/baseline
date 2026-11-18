@@ -1,19 +1,99 @@
-from baseline.domain.models import CaseDTO, ClaimDTO, DocumentDTO, DocumentProcessingDTO, PatternDTO
-from baseline.domain.ports import Repository
+from baseline.domain.models import (
+    BrowsePage,
+    CaseDTO,
+    ClaimDTO,
+    DocumentDTO,
+    DocumentProcessingDTO,
+    PatternDTO,
+)
+from baseline.domain.ports import Embedder, Repository
+from baseline.retrieval import RelatedSearch, record_text
 
 
 class QueryService:
-    def __init__(self, repository: Repository):
+    def __init__(self, repository: Repository, *, embedder: Embedder | None = None):
         self.repository = repository
+        self._related = RelatedSearch(lambda: embedder if embedder is not None else self._local_embedder())
+
+    @staticmethod
+    def _local_embedder() -> Embedder:
+        from baseline.discovery import SentenceTransformerEmbedder
+
+        return SentenceTransformerEmbedder(local_files_only=True)
 
     def list_documents(self) -> list[DocumentDTO]:
         return self.repository.list_documents()
 
-    def browse_library(self, kind: str, query: str, limit: int, offset: int, **filters):
-        return self.repository.browse_library(kind, query, limit, offset, **filters)
+    def browse_library(self, kind: str, query: str, limit: int, offset: int, *, search_mode: str = "keyword", **filters):
+        if search_mode == "keyword" or not query.strip() or kind not in {"claims", "cases"}:
+            return self.repository.browse_library(kind, query, limit, offset, **filters)
+        candidates = self.repository.browse_library(kind, "", 2147483647, 0, **filters).items
+        exact = self.repository.browse_library(kind, query, 2147483647, 0, **filters).items
+        exact_ids = {item.id for item in exact}
+        needle = query.strip().casefold()
+        entities = self.repository.list_entities()
+        aliases = self.repository.list_entity_aliases()
+        identities = {entity.id for entity in entities if entity.name.casefold() == needle}
+        identities.update(alias.entity_id for alias in aliases
+                          if alias.alias.casefold() == needle or alias.normalized_alias == needle)
+        names = {entity.name.casefold() for entity in entities if entity.id in identities}
+        names.update(alias.alias.casefold() for alias in aliases if alias.entity_id in identities)
+        texts = {item.id: record_text(item) for item in candidates}
+        participants = {}
+        participant_names = {}
+        if kind == "cases":
+            claims = {claim.id: claim for claim in self.repository.list_claims()}
+            for case in self.repository.list_cases():
+                if case.id not in texts:
+                    continue
+                action_claims = [claims[cid] for cid in case.action_claim_ids if cid in claims]
+                texts[case.id] += "\n" + "\n".join(claim.evidence.quote for claim in action_claims)
+                participants[case.id] = {case.primary_entity_id} | {
+                    ref.entity_id for claim in action_claims for ref in (claim.subject, claim.object)
+                    if ref.entity_id
+                }
+                participant_names[case.id] = {case.subject_name.casefold()} | {
+                    name.casefold() for claim in action_claims for ref in (claim.subject, claim.object)
+                    for name in (ref.text, ref.resolved_name) if name
+                }
+                if any(needle in claim.evidence.quote.casefold() for claim in action_claims):
+                    exact_ids.add(case.id)
+        entity_matches = set()
+        for item in candidates:
+            if kind == "claims":
+                mentioned = {item.subject.entity_id, item.object.entity_id} & identities or {
+                    value.casefold() for ref in (item.subject, item.object)
+                    for value in (ref.text, ref.resolved_name) if value
+                } & names
+            else:
+                mentioned = participants.get(item.id, {item.primary_entity_id}) & identities or participant_names.get(item.id, set()) & names
+            if mentioned:
+                entity_matches.add(item.id)
+        warning = None
+        if identities:
+            # A complete known name or alias is a lookup cue for records mentioning that identity.
+            matches = [item.model_copy(update={"match_kind": "keyword"}) for item in candidates if item.id in entity_matches]
+        else:
+            try:
+                matches = self._related.rank(kind, query.strip(), candidates, exact_ids, search_texts=texts)
+            except (RuntimeError, OSError, ImportError, ValueError):
+                matches = [item.model_copy(update={"match_kind": "keyword"}) for item in candidates if item.id in exact_ids]
+                warning = "相似检索暂不可用，当前仅显示关键词匹配结果。可重试相似查询。"
+        items = matches[offset:offset + limit]
+        return BrowsePage(items=items, total=len(matches), limit=limit, offset=offset,
+                          has_more=offset + len(items) < len(matches), search_warning=warning)
+
+    def browse_document_days(self, query: str, limit: int, offset: int, **filters):
+        return self.repository.browse_document_days(query, limit, offset, **filters)
+
+    def browse_discovery_runs(self, mode: str, limit: int, offset: int):
+        return self.repository.browse_discovery_runs(mode, limit, offset)
 
     def browse_origin_groups(self, query: str, limit: int, offset: int):
         return self.repository.browse_origin_groups(query, limit, offset)
+
+    def browse_entities(self, query: str, limit: int, offset: int, *, entity_id: str | None = None):
+        return self.repository.browse_entities(query, limit, offset, entity_id=entity_id)
 
     def get_document(self, document_id: str) -> DocumentDTO:
         document = self.repository.get_document(document_id)

@@ -19,17 +19,21 @@ flowchart LR
   Cases --> Store
   Discovery --> Store
   Queries --> Store
+  Queries --> Retrieval[相关记录排序]
+  Retrieval --> LocalModel[本地多语向量模型]
   Ingest -->|Live 模式| Provider[兼容模型服务]
 ```
 
 ## 数据和边界
 
-1. 导入保存原始与规范化文本；按内容去重。可由正文或 URL 进入，CSV 导入目前在 Python 模块中提供。
-2. 抽取器在同一轮输出带逐字引用的 Claim 和 Case 草稿。v4 区分来源模态与事件状态，每份草稿引用一个核心行动 Claim，并保留原文主体、对象和上下文。只有 actual 行动进入实际 Case；旧的未知状态不自动推断。最近一次抽取模式独立保存，不覆盖来源类型。
+1. 导入保存原始与规范化文本；按内容去重。清洗另存原文坐标分段与版本，不改写原文或 hash，正文/未知段默认参与，评论须显式选择且保留发言者。可由正文或 URL 进入，CSV 导入目前在 Python 模块中提供。
+2. 抽取器在同一轮输出带逐字引用的 Claim 和 Case 草稿。现役 live 的 v5 延续 v4 的来源模态与事件状态，增加段落 ID 引用、连续原文恢复与分区归属；每份草稿引用一个核心行动 Claim，并保留原文主体、对象和上下文。只有 actual 行动进入实际 Case；旧的未知状态不自动推断。最近一次抽取模式独立保存，不覆盖来源类型。
 3. 人工上游反馈先重放，再解析主体和组装 Case；主体修正也可直接重组装而不调用模型。代词不注册为全局别名。原文锚点同时用于反馈匹配和同文档 Case 身份匹配；不再有当前有效草稿的旧 Case 退出列表，按 ID 保留历史。文档处理报告复用组装规则说明未形成 Case 的原因。
 4. 发现从有效行动 Claim 构造保留主体类型、动作、对象和原文的临时比较视图，Case 仅作去重与反馈容器。先重放成员反馈，再向复核器提供实际 Claim；至少两个主体、复核通过且逐成员证据完整才发布模式。完整陈述与具体主体/Claim/Document 绑定一起保存，单例和拒绝组保留为 Case，旧模式可归档。所有复核完成后通过仓储一次原子保存；模型或写入出错不会留下半次结果。只有经确认的 origin_group_id 贡献来源计数。
-5. Web 只通过 API 访问数据，采用采集优先界面：打开默认进入「收集材料」首页，左侧浅导航分「资料库／研究结果」，Document、Claim、Case、Pattern/Baseline 为分页列表；点击对象进入占满主区的独立详情页，长文连续阅读、证据按需定位，对象 URL 保存当前选择并支持前进后退。列表经 `/api/library/{kind}` 在 SQLite 内筛选与分页返回摘要，打开详情才读取全文。MCP 调用服务层，支持输入并处理、全库发现、读取和批量取证。CLI 的初始化和待处理文档查询、HTTP 的案例草稿查询仍直接使用 Repository，尚未完全收敛到服务层。
+5. Web 只通过 API 访问数据，默认采集首页，单层水平导航进入四类内容。资料经 `/api/document-days` 读收录日统计，展开再按collection_day读取标题及状态；Claim/Case保留完整陈述、独立标签与可直达原文的出处。主体/来源选择按需展开，紧凑已选标签仅恢复选中记录。URL保存目录页、日内页、查询、条件及对象，支持往返。MCP调用服务层；CLI初始化/待处理查询、HTTP案例草稿查询仍直接使用Repository。
 6. 输入处理与发现是独立操作。处理或反馈使受影响的模式进入 `needs_recompute`；重新发现后再判定状态，`disputed` 单独表示争议或无法唯一确定后继。HTTP 部分分段失败保留处理报告和已保存产物。
+7. 相关检索由QueryService编排仓储硬筛选与retrieval模块排序，注入domain Embedder，复用现有MiniLM提供者的本地缓存，不进行远端模型调用。完整名称/别名查询按参与者查找；其他描述关键词优先，随后追加余弦相似结果，最后分页。Case材料包含行动引句，进程内按文本缓存向量；空查询不加载模型。新模块只依赖domain，检索不触发发现或关系写入。
+8. 发现最终结果经activity生成完成轮diff，和模式批次同事务写入discovery_runs。内部最终快照独立保存，排除version和集合顺序噪声；前端HTTP只读取摘要/成员名称及增量。无模式的成功轮仍可查看，旧轮次不按资料日期补造，失败保留上一完成轮。Pattern默认最近live轮，完整库与历史选择在同一内容区。
 
 Web 处理和发现固定使用 `live`，不提供演示加载或模式切换。Live 模式使用用户配置的兼容模型服务，向量模型为可选依赖。后端保留 `src/baseline/services/demo.py` 和 fixture 接口用于隔离回归测试：四份虚构资料使用固定输出、固定向量与模拟复核，向量不接受未知文本；历史记录仍保留抽取模式标识。
 
@@ -37,7 +41,7 @@ Web 处理和发现固定使用 `live`，不提供演示加载或模式切换。
 
 存储适配边界：各处理模块依赖 `domain.ports.Repository`，SQL 集中在 `store/sqlite.py`。API 可注入仓储，CLI 和默认 API 启动入口选择 SQLite；`BASELINE_DB_PATH` 在启动时选择文件。目前只实现一种适配器。发现先读取输入版本，模型调用在事务外完成，`save_patterns` 在事务内检查版本并原子发布整批模式及关系；计算期间输入被其他操作改变会报错并要求重新发现。SQLite 用数据库触发器维护版本，已有库在初始化时自动补充。SQLite 内仍承载 Claim 身份匹配、草稿保护、Case 合并拆分等业务规则，新增适配器需要保持这些语义。选择继续使用这一接口，不为尚不存在的后端新增框架。
 
-`tests/integration/test_repository_boundary.py` 检查数据库文件切换和隔离，并以仅暴露 Protocol 方法的包装仓储验证模拟处理、晋级和 HTTP 取证；该测试只能证明已覆盖路径未访问 SQLite 特有属性，不能证明其他后端已经可用。`tests/unit/test_module_boundaries.py` 静态检查业务模块不能直接引用其他业务模块或存储模块，便于并行修改。历史问题记录见[存储审计](docs/handoffs/2026-11-16-storage-audit.md)，修复结果见本轮交接。
+`tests/integration/test_repository_boundary.py` 检查数据库文件切换和隔离，并以仅暴露 Protocol 方法的包装仓储验证模拟处理、晋级和 HTTP 取证；该测试只能证明已覆盖路径未访问 SQLite 特有属性，不能证明其他后端已经可用。`tests/unit/test_module_boundaries.py` 静态检查业务模块不能直接引用其他业务模块或存储模块，便于并行修改。历史问题及对应修复记录见[存储审计](docs/handoffs/2026-11-16-storage-audit.md)。
 
 - 人和 Agent 共用 `domain` DTO/Protocol 与 HTTP API；先修改共享契约和验证，再并行修改互不重叠的模块和测试。各工作树短周期集成，避免长时间分叉。
 - 模型及工具通过接口注入。换模型应保持输入输出、来源与审核语义，先用真实样本评测后替换；不依赖特定模型名称或假设未来模型能力。
@@ -49,3 +53,11 @@ Web 处理和发现固定使用 `live`，不提供演示加载或模式切换。
 MCP 使用官方 Python SDK 的 stdio 服务及工具注解；工具注解只表达意图，不能替代调用方对风险的判断。参考 [MCP 2026-07-28 规范发布说明](https://blog.modelcontextprotocol.io/posts/2026-07-28/) 和 [MCP 工具注解说明](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/)。本地已验证的具体版本以锁文件和测试结果为准，不宣称实现全部最新协议功能。
 
 当前验证包括 `tests/integration/test_api.py` 的演示链路和反馈重放、`tests/integration/test_mcp_api_workflow.py` 的 MCP 输入与 HTTP 同库取证、`tests/unit/test_mcp_server.py` 的 stdio 客户端和输出契约、`tests/unit/test_store.py` 的证据与存储、`tests/unit/test_discovery.py` 的门槛及约束。真实模型服务的有限验证范围见 `README.md`；真实数据语义质量及大规模并发尚未验收。
+
+## 2026-11-18 取舍
+
+当前数据规模下继续 SQLite 参数化查询和分页，不增加搜索服务、后台队列或向量库。前端成句只作显示，不回写或成为发现输入；发生状态与来源模态以独立标签表达，避免显示层再做语义推断。清洗段落是派生元数据，旧数据默认空值；引用匹配先精确，再作唯一空白映射，重复或字符编辑不自动修复。
+
+清洗不销毁评论；纳入评论不改变 origin 确认规则。原文保持稳定可避免反馈锚点失效，处理仍重放人工反馈。没有引入固定角色/用途标签表；发现仍使用当前比较视图及整组复核，新抽象与子组算法仅在研究副本验证，见[发现实验](docs/research/2026-11-18-discovery-experiment.md)和[交接](docs/handoffs/2026-11-18-retrieval-cleaning-discovery.md)。
+
+2026-11-18 界面最终采用分模块索引，取代顶部常驻全量筛选条；有限状态用标签，主体/来源按需选择，资料按收录日目录浏览，Pattern按完成轮回看。unmarked只是空事件状态查询值。当前规模继续SQLite及进程向量缓存，未引入队列或向量库；检索阈值0.5与生产聚类阈值0.75用途不同。

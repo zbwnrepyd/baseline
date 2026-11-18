@@ -1,8 +1,9 @@
 """Discover evidence-backed groups of cases; providers are explicitly injected."""
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from math import sqrt
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import NAMESPACE_URL, uuid5
 
 from baseline.domain.models import (
@@ -16,6 +17,8 @@ from baseline.domain.models import (
     PromotionCheck,
 )
 from baseline.domain.ports import Embedder, Repository
+
+from .activity import build_discovery_run
 
 
 @dataclass
@@ -38,7 +41,8 @@ class SentenceTransformerEmbedder:
     """Live multilingual embeddings; install the discovery extra to use this provider."""
 
     def __init__(
-        self, model_id: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+        self, model_id: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+        *, local_files_only: bool = False,
     ):
         try:
             from sentence_transformers import SentenceTransformer
@@ -46,7 +50,7 @@ class SentenceTransformerEmbedder:
             raise RuntimeError(
                 "Install the discovery extra to use multilingual embeddings"
             ) from exc
-        self.model = SentenceTransformer(model_id)
+        self.model = SentenceTransformer(model_id, local_files_only=local_files_only)
 
     def encode(self, texts):
         return self.model.encode(list(texts)).tolist()
@@ -252,13 +256,18 @@ def discover(
     similarity_threshold: float = 0.75,
     min_entities: int = 3,
     min_origins: int = 2,
+    mode: Literal["fixture", "live"] = "fixture",
 ) -> list[str]:
+    started_at = datetime.now(UTC)
     revision = repo.discovery_revision()
     cases = sorted(repo.list_cases(), key=lambda x: x.id)
+    case_names = {case.id: case.subject_name for case in cases}
     if not -1 <= similarity_threshold <= 1 or min_entities < 1 or min_origins < 1:
         raise ValueError("invalid discovery thresholds")
     feedback = sorted(repo.list_feedback(), key=lambda x: (x.created_at, x.id))
-    old = {p.id: p for p in repo.list_patterns() if p.status != "superseded"}
+    all_before = {p.id: p for p in repo.list_patterns()}
+    previous = repo.latest_discovery_run(mode)
+    old = {pid: p.model_copy(deep=True) for pid, p in all_before.items() if p.status != "superseded"}
     constrained_groups, _ = _constraints(cases, feedback, old)
     active_claims = {claim.id: claim for claim in repo.list_claims() if claim.id is not None}
     projected = {case.id: _comparison(repo, case, active_claims) for case in cases}
@@ -410,5 +419,10 @@ def discover(
             pattern.superseded_by = superseded_by
             pattern.version += 1
             changed_patterns.append(pattern)
-    repo.save_patterns(changed_patterns, expected_revision=revision)
+    all_after = {**all_before, **{pattern.id: pattern for pattern in changed_patterns}}
+    run = build_discovery_run(
+        all_before, all_after, previous, mode=mode, started_at=started_at,
+        input_revision=revision, pattern_ids=result, case_names=case_names,
+    )
+    repo.save_patterns(changed_patterns, expected_revision=revision, completed_run=run)
     return result

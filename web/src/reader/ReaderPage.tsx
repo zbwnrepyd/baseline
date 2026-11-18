@@ -25,11 +25,14 @@ import type {
   PatternSummary,
   ReaderPageProps,
 } from '../types'
-import { Badge, ClaimQualifiers, Detail, Empty, Loading, OriginalText, label, message } from '../ui'
+import { Badge, ClaimTags, Detail, Empty, Loading, OriginalText, message } from '../ui'
 import {
   caseClaimGroups,
+  caseSentence,
+  caseParagraphs,
+  claimSentence,
+  claimParagraphs,
   entityName,
-  eventStatusLabel,
   extractionModeLabel,
   patternNeedsDiscovery,
   patternText,
@@ -74,6 +77,9 @@ export default function ReaderPage({
 
   const [originValue, setOriginValue] = useState('')
   const [subjectValue, setSubjectValue] = useState('')
+  const [selectedComments, setSelectedComments] = useState<number[]>([])
+  const [segmentKind, setSegmentKind] = useState('')
+  const [segmentQuery, setSegmentQuery] = useState('')
 
   const requestRef = useRef(0)
   const currentRoute = useRef(route)
@@ -89,6 +95,9 @@ export default function ReaderPage({
       setProcessError('')
       setProcessNotice('')
       setDoc(null)
+      setSelectedComments([])
+      setSegmentKind('')
+      setSegmentQuery('')
       setProcessing(null)
       setDocClaims([])
       setDocCases([])
@@ -224,7 +233,7 @@ export default function ReaderPage({
     setProcessError('')
     setProcessNotice('')
     try {
-      const result = await onProcess(documentId)
+      const result = await onProcess(documentId, selectedComments)
       if (!isCurrentDocument()) return
       if (Array.isArray(result.errors) && result.errors.length) {
         setProcessError(`部分分段处理失败：${formatApiError(result.errors, '请重试')}`)
@@ -339,6 +348,11 @@ export default function ReaderPage({
   const highlightEvidence = route.claimId ? docClaims.find(item => item.id === route.claimId)?.evidence : undefined
   const currentOriginUnknown = doc != null && doc.origin_group_id != null && doc.origin_group_id !== doc.id && !originGroups.some(group => group.id === doc.origin_group_id)
   const caseGroups = caseItem ? caseClaimGroups(caseItem) : []
+  const sourcePoints = Array.from(doc?.normalized_text || doc?.raw_text || '')
+  const segmentText = (segment: { start: number; end: number }) => sourcePoints.slice(segment.start, segment.end).join('')
+  const visibleSegments = doc?.source_segments?.filter(segment =>
+    (!segmentKind || segment.kind === segmentKind) &&
+    (!segmentQuery.trim() || `${segment.speaker || ''} ${segmentText(segment)}`.toLocaleLowerCase().includes(segmentQuery.trim().toLocaleLowerCase()))) ?? []
 
   return (
     <div className="reader-page">
@@ -399,9 +413,10 @@ export default function ReaderPage({
                                 return (
                                   <li key={claimId}>
                                     {c ? (
-                                      <button type="button" className="link" onClick={() => onOpen('claim', claimId)}>
-                                        {entityName(c.subject)} {c.predicate} {entityName(c.object)}
+                                      <><button type="button" className="link" onClick={() => onOpen('claim', claimId)}>
+                                        {claimSentence(c)}
                                       </button>
+                                      <ClaimTags claim={c} /></>
                                     ) : (
                                       <span className="muted">关联陈述暂不可用</span>
                                     )}
@@ -422,8 +437,7 @@ export default function ReaderPage({
                     <ul className="linked-list">
                       {docCases.map(c => (
                         <li key={c.id}>
-                          <button type="button" className="link" onClick={() => onOpen('case', c.id)}>{c.subject_name || '主体待确认'}</button>
-                          <span className="reader-secondary">{c.action}</span>
+                          <button type="button" className="link" onClick={() => onOpen('case', c.id)}>{caseSentence(c)}</button>
                         </li>
                       ))}
                     </ul>
@@ -438,8 +452,9 @@ export default function ReaderPage({
                       {docClaims.map(c => (
                         <li key={c.id}>
                           <button type="button" className="link" onClick={() => onOpen('claim', c.id)}>
-                            {entityName(c.subject)} {c.predicate} {entityName(c.object)}
+                            {claimSentence(c)}
                           </button>
+                          <ClaimTags claim={c} />
                           {c.evidence.quote && <blockquote>{c.evidence.quote}</blockquote>}
                         </li>
                       ))}
@@ -486,6 +501,35 @@ export default function ReaderPage({
                 </section>
 
                 <section className="detail-section">
+                  <h3>正文与评论</h3>
+                  <p className="hint">正文默认参与抽取。评论默认排除；可勾选有明确发言者的内容。原始文字始终保留，留言不自动算作独立来源。</p>
+                  {!doc.source_segments?.length && <p className="hint">尚无清洗预览，重新处理后可查看。</p>}
+                  {!!doc.source_segments?.length && <div className="source-preview-filters">
+                    <div className="source-preview-tags" role="group" aria-label="预览分段类型">
+                      {[['', '全部分段'], ['body', '正文'], ['comment', '评论'], ['boilerplate', '页面控件或媒体占位'], ['unknown', '需核对的文字']].map(([value, title]) => <button type="button" key={value} aria-pressed={segmentKind === value} onClick={() => setSegmentKind(segmentKind === value ? '' : value)}>{title}</button>)}
+                    </div>
+                    <input type="search" aria-label="搜索分段或发言者" placeholder="搜索文字或发言者…" value={segmentQuery} onChange={event => setSegmentQuery(event.target.value)} />
+                    <span className="hint">{visibleSegments.length} / {doc.source_segments.length} 段</span>
+                  </div>}
+                  {visibleSegments.map(segment => (
+                    <details key={segment.start} className="source-segment">
+                      <summary>
+                        {({ body: '正文', comment: '评论', boilerplate: '页面控件或媒体占位', unknown: '需核对的文字' })[segment.kind]}
+                        {segment.speaker ? ` · ${segment.speaker}` : segment.kind === 'comment' ? ' · 发言者未确认' : ''}
+                        {` · ${segment.end - segment.start} 字`}
+                      </summary>
+                      {segment.reason && <p className="hint">{segment.reason}</p>}
+                      <pre className="text-content">{segmentText(segment)}</pre>
+                      {segment.kind === 'comment' && segment.speaker && <label className="comment-choice">
+                        <input type="checkbox" disabled={running} checked={selectedComments.includes(segment.start)} onChange={event => setSelectedComments(values => event.target.checked ? [...new Set([...values, segment.start])] : values.filter(value => value !== segment.start))} />
+                        本次处理包含这段评论
+                      </label>}
+                    </details>
+                  ))}
+                  {selectedComments.length > 0 && <p className="hint">本次将包含 {selectedComments.length} 段评论。</p>}
+                </section>
+
+                <section className="detail-section">
                   <h3>处理</h3>
                   <p className="hint">使用真实模型抽取 Claim，并组装具有主体和行动证据的 Case。</p>
                   <div className="reader-actions">
@@ -523,12 +567,12 @@ export default function ReaderPage({
       {!loading && route.kind === 'claim' && claim && (
         <article>
           <header className="reader-header">
-            <h2>{entityName(claim.subject)} {claim.predicate} {entityName(claim.object)}</h2>
+            <h2>{claimSentence(claim)}</h2>
             <div className="reader-meta">
               <Badge value={claim.review_state} />
-              <span>陈述方式：{label(claim.modality)}</span>
-              <span>事件状态：{eventStatusLabel(claim.event_status)}</span>
+              <ClaimTags claim={claim} />
               {claim.event_time && <span>{claim.event_time}</span>}
+              {claim.source_section === 'comment' && <span>评论来源 · {claim.speaker || '发言者未确认'}</span>}
             </div>
           </header>
 
@@ -550,12 +594,11 @@ export default function ReaderPage({
               </form>
             </section>
 
-            <Detail title="上下文" text={evidence?.context} />
-
-            <ClaimQualifiers claim={claim} />
-
-            {claim.causal_relation !== 'none' && (
-              <Detail title="因果表述" text={claim.causal_relation === 'asserted' ? '来源声称存在因果关系。' : '来源提供了对照证据。'} />
+            {(claimParagraphs(claim).length > 0 || evidence?.context) && (
+              <section className="detail-section reader-narrative">
+                {claimParagraphs(claim).map((text, i) => <p key={i}>{text}</p>)}
+                {evidence?.context && <p className="text-content">上下文记录：{evidence.context}</p>}
+              </section>
             )}
 
             {claimCases.length > 0 && (
@@ -564,8 +607,7 @@ export default function ReaderPage({
                 <ul className="linked-list">
                   {claimCases.map(c => (
                     <li key={c.id}>
-                      <button type="button" className="link" onClick={() => onOpen('case', c.id)}>{c.subject_name || '主体待确认'}</button>
-                      <span className="reader-secondary">{c.action}</span>
+                      <button type="button" className="link" onClick={() => onOpen('case', c.id)}>{caseSentence(c)}</button>
                     </li>
                   ))}
                 </ul>
@@ -580,8 +622,12 @@ export default function ReaderPage({
       {!loading && route.kind === 'case' && caseItem && (
         <article>
           <header className="reader-header">
-            <h2>{caseItem.subject_name || '主体待确认'}</h2>
-            {caseItem.review_state === 'needs_review' && <div className="reader-meta"><Badge value="needs_review" /></div>}
+            <h2>{caseSentence(caseItem)}</h2>
+            <div className="reader-meta">
+              {caseItem.review_state === 'needs_review' && <Badge value="needs_review" />}
+              {(caseItem.time_start || caseItem.time_end) && <span>{[caseItem.time_start, caseItem.time_end].filter(Boolean).join(' 至 ')}</span>}
+              {!caseItem.outcome_summary && <span>无结果记录</span>}
+            </div>
           </header>
 
           <div className="reader-tabs" role="tablist">
@@ -593,13 +639,9 @@ export default function ReaderPage({
           <div className="reader-body">
             {tab === 0 && (
               <>
-                <Detail title="时间" text={[caseItem.time_start, caseItem.time_end].filter(Boolean).join(' 至 ')} />
-                <Detail title="行动" text={caseItem.action} />
-                <Detail title="对象" text={caseItem.target} />
-                <Detail title="问题" text={caseItem.problem} />
-                <Detail title="解释" note="可能原因" text={caseItem.mechanism_text} />
-                <Detail title="背景" text={caseItem.context} />
-                <Detail title="结果" text={caseItem.outcome_summary} />
+                {caseParagraphs(caseItem).length > 0 && <section className="detail-section reader-narrative">
+                  {caseParagraphs(caseItem).map((text, i) => <p key={i}>{text}</p>)}
+                </section>}
 
                 {casePatterns.length > 0 && (
                   <section className="detail-section">
@@ -631,8 +673,9 @@ export default function ReaderPage({
                         {c ? (
                           <>
                             <button type="button" className="link" onClick={() => onOpen('claim', claimId)}>
-                              {entityName(c.subject)} {c.predicate} {entityName(c.object)}
+                              {claimSentence(c)}
                             </button>
+                            <ClaimTags claim={c} />
                             <blockquote>{c.evidence.quote}</blockquote>
                           </>
                         ) : (
@@ -695,14 +738,13 @@ export default function ReaderPage({
                 <p className="hint">是否属于模式与效果评价分别保存。效果反例仍可属于模式。</p>
                 <div className="table-wrap">
                   <table>
-                    <thead><tr><th>主体</th><th>行动</th><th>归属</th><th>效果</th><th>反馈</th></tr></thead>
+                    <thead><tr><th>案例行动</th><th>归属</th><th>效果</th><th>反馈</th></tr></thead>
                     <tbody>
                       {pattern.case_links.map(link => {
                         const c = patternCases[link.case_id]
                         return (
                           <tr key={link.case_id}>
-                            <td><button type="button" className="link" onClick={() => onOpen('case', link.case_id)}>{c?.subject_name || '查看 Case'}</button></td>
-                            <td>{c?.action ?? '—'}</td>
+                            <td><button type="button" className="link" onClick={() => onOpen('case', link.case_id)}>{c ? caseSentence(c) : '查看 Case'}</button></td>
                             <td><Badge value={link.membership} /></td>
                             <td><Badge value={link.outcome} /></td>
                             <td>

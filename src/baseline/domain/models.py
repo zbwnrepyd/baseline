@@ -13,6 +13,20 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+class SourceSegment(BaseModel):
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    kind: Literal["body", "comment", "boilerplate", "unknown"]
+    speaker: str | None = None
+    reason: str | None = None
+
+    @model_validator(mode="after")
+    def ordered_bounds(self):
+        if self.end <= self.start:
+            raise ValueError("source segment end must follow start")
+        return self
+
+
 class DocumentDTO(BaseModel):
     id: str = Field(default_factory=new_id)
     title: str
@@ -29,6 +43,8 @@ class DocumentDTO(BaseModel):
     ingested_at: datetime = Field(default_factory=utc_now)
     status: Literal["pending", "processed", "failed"] = "pending"
     error: str | None = None
+    source_segments: list[SourceSegment] = Field(default_factory=list)
+    cleaning_version: str | None = None
 
 
 class EntityDTO(BaseModel):
@@ -81,6 +97,8 @@ class ClaimDTO(BaseModel):
     causal_relation: Literal["none", "asserted", "supported_by_comparison"] = "none"
     evidence: Evidence
     review_state: Literal["auto", "needs_review"] = "auto"
+    source_section: Literal["body", "comment", "unknown"] = "unknown"
+    speaker: str | None = None
 
     @model_validator(mode="after")
     def missing_offsets_need_review(self):
@@ -307,6 +325,15 @@ class ClaimSummaryDTO(BaseModel):
     event_time: str | None
     evidence_quote: str
     review_state: str
+    document_ingested_at: datetime | None = None
+    match_kind: Literal["keyword", "similar"] | None = None
+
+
+class CaseSourceDTO(BaseModel):
+    document_id: str
+    document_title: str
+    ingested_at: datetime
+    claim_id: str
 
 
 class CaseSummaryDTO(BaseModel):
@@ -316,6 +343,9 @@ class CaseSummaryDTO(BaseModel):
     target: str | None
     outcome_summary: str | None
     review_state: str
+    primary_entity_id: str = ""
+    sources: list[CaseSourceDTO] = Field(default_factory=list)
+    match_kind: Literal["keyword", "similar"] | None = None
 
 
 class PatternSummaryDTO(BaseModel):
@@ -336,12 +366,64 @@ class OriginGroupDTO(BaseModel):
     title: str
 
 
+class EntityOptionDTO(BaseModel):
+    id: str
+    name: str
+    kind: str
+
+
 class BrowsePage[T](BaseModel):
     items: list[T]
     total: int
     limit: int
     offset: int
     has_more: bool
+    search_warning: str | None = None
+
+
+class DocumentDayDTO(BaseModel):
+    day: str
+    document_count: int
+
+
+class DocumentDayPageDTO(BrowsePage[DocumentDayDTO]):
+    document_total: int
+
+
+class PatternMemberDTO(BaseModel):
+    case_id: str
+    subject_name: str
+
+
+class PatternRunChangeDTO(BaseModel):
+    kind: Literal["new", "updated", "retired"]
+    pattern: PatternSummaryDTO
+    previous_status: str | None = None
+    members: list[PatternMemberDTO] = Field(default_factory=list)
+    added_case_ids: list[str] = Field(default_factory=list)
+    removed_case_ids: list[str] = Field(default_factory=list)
+    outcome_changed_case_ids: list[str] = Field(default_factory=list)
+    definition_changed: bool = False
+    evidence_changed: bool = False
+    promoted: bool = False
+
+
+class DiscoveryRunSummaryDTO(BaseModel):
+    id: str = Field(default_factory=new_id)
+    mode: Literal["fixture", "live"]
+    started_at: datetime
+    completed_at: datetime
+    input_revision: int
+    pattern_ids: list[str]
+    new_count: int
+    updated_count: int
+    retired_count: int
+    unchanged_count: int
+    changes: list[PatternRunChangeDTO] = Field(default_factory=list)
+
+
+class DiscoveryRunDTO(DiscoveryRunSummaryDTO):
+    snapshots: dict[str, PatternDTO] = Field(default_factory=dict)
 
 
 class FeedbackDTO(BaseModel):

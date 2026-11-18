@@ -3,20 +3,20 @@ import { createRoot } from 'react-dom/client'
 import CapturePage from './capture/CapturePage'
 import LibraryPage from './library/LibraryPage'
 import ReaderPage from './reader/ReaderPage'
-import { parseLocation, locationSearch } from './navigation.mjs'
+import { parseLocation, locationSearch, updateLibraryLocation } from './navigation.mjs'
 import type { Location } from './navigation.mjs'
 import { ApiError, api, browseDocuments, discoverPatterns, importDocument, processDocument } from './api'
 import { formatApiError } from './api-result.mjs'
-import type { CaptureInput, DetailRoute, Doc, DocumentSummary, ProcessResult, ProcessingAttempt, View } from './types'
+import type { CaptureInput, DetailRoute, Doc, DocumentSummary, ProcessResult, ProcessingAttempt, View, LibraryNavigation } from './types'
 import { message } from './ui'
 import './style.css'
 
-const NAV: { group?: string; view: View; label: string; plus?: boolean }[] = [
-  { view: 'capture', label: '收集材料', plus: true },
-  { group: '资料库', view: 'documents', label: '资料' },
+const NAV: { view: View; label: string; plus?: boolean }[] = [
+  { view: 'documents', label: '资料' },
   { view: 'claims', label: '陈述 Claim' },
-  { group: '研究结果', view: 'cases', label: '案例 Case' },
+  { view: 'cases', label: '案例 Case' },
   { view: 'patterns', label: '模式 / Baseline' },
+  { view: 'capture', label: '收集材料', plus: true },
 ]
 
 function App() {
@@ -27,11 +27,11 @@ function App() {
   const [notice, setNotice] = useState('')
   const processing = useRef(new Map<string, Promise<ProcessResult>>())
 
-  const applyLocation = (next: Location) => {
+  const applyLocation = (next: Location, resetScroll = true) => {
     window.history.replaceState({ ...window.history.state, scrollY: window.scrollY }, '')
     setLocation(next)
     window.history.pushState({ baseline: true }, '', `${window.location.pathname}${locationSearch(next)}`)
-    window.scrollTo(0, 0)
+    if (resetScroll) window.scrollTo(0, 0)
   }
 
   useEffect(() => {
@@ -66,8 +66,8 @@ function App() {
     if (window.history.state?.baseline) window.history.back()
     else applyLocation({ ...location, route: null })
   }
-  const navigateList = (patch: { query?: string; page?: number }) =>
-    applyLocation({ ...location, ...patch, route: null })
+  const navigateList = (patch: LibraryNavigation) =>
+    applyLocation(updateLibraryLocation(location, patch), patch.filters === undefined)
 
   async function runImport(input: CaptureInput, extract: boolean): Promise<Doc> {
     const doc = await importDocument(input)
@@ -76,13 +76,13 @@ function App() {
     return doc
   }
 
-  function runProcess(documentId: string): Promise<ProcessResult> {
+  function runProcess(documentId: string, includeCommentStarts: number[] = []): Promise<ProcessResult> {
     const existing = processing.current.get(documentId)
     if (existing) return existing
     const request = (async () => {
       setAttempts(previous => ({ ...previous, [documentId]: { state: 'running' } }))
       try {
-        const result = await processDocument(documentId)
+        const result = await processDocument(documentId, includeCommentStarts)
         setAttempts(previous => ({ ...previous, [documentId]: { state: 'succeeded', report: result } }))
         await refreshRecent()
         return result
@@ -118,28 +118,26 @@ function App() {
 
   return (
     <div className="app">
-      <aside className="sidebar">
-        <div className="brand">Baseline</div>
-        <nav>
-          {NAV.map(item => (
-            <div key={item.view} className="nav-slot">
-              {item.group && <div className="nav-group">{item.group}</div>}
+      <header className="app-header">
+        <div className="app-header-inner">
+          <button type="button" className="brand" onClick={() => goToView('capture')}>Baseline</button>
+          <nav aria-label="主导航">
+            {NAV.map(item => (
               <button
+                key={item.view}
                 type="button"
-                className={`nav-item${view === item.view && !showReader ? ' active' : ''}`}
-                aria-current={view === item.view && !showReader ? 'page' : undefined}
+                className={`nav-item${item.plus ? ' nav-capture' : ''}${view === item.view ? ' active' : ''}`}
+                aria-current={view === item.view ? 'page' : undefined}
                 onClick={() => goToView(item.view)}
               >
                 {item.plus && <span className="nav-plus">＋</span>}
                 {item.label}
               </button>
-            </div>
-          ))}
-        </nav>
-        <div className="sidebar-foot">
+            ))}
+          </nav>
           <span className={health ? 'connection online' : 'connection'}>{health ? '服务已连接' : '服务未连接'}</span>
         </div>
-      </aside>
+      </header>
 
       <main className="main">
         {notice && (
@@ -176,6 +174,7 @@ function App() {
             kind={view}
             query={location.query}
             page={location.page}
+            filters={location.filters}
             onNavigate={navigateList}
             onOpen={openObject}
             onDiscover={runDiscover}

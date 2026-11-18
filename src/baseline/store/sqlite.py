@@ -8,13 +8,19 @@ from pathlib import Path
 from baseline.domain.models import (
     BrowsePage,
     CaseDTO,
+    CaseSourceDTO,
     CaseSummaryDTO,
     ClaimDTO,
     ClaimSummaryDTO,
+    DiscoveryRunDTO,
+    DiscoveryRunSummaryDTO,
+    DocumentDayDTO,
+    DocumentDayPageDTO,
     DocumentDTO,
     DocumentSummaryDTO,
     EntityAliasDTO,
     EntityDTO,
+    EntityOptionDTO,
     EntityRef,
     ExtractionResult,
     FeedbackDTO,
@@ -113,6 +119,11 @@ class SQLiteRepository:
                     id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL
                 );
                 INSERT OR IGNORE INTO discovery_revision(id, revision) VALUES (1, 0);
+                CREATE TABLE IF NOT EXISTS discovery_runs (
+                    id TEXT PRIMARY KEY, mode TEXT NOT NULL,
+                    completed_at TEXT NOT NULL, payload TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS runs_completed ON discovery_runs(mode, completed_at DESC);
                 """
             )
             for table in ("documents", "claims", "cases", "feedback", "patterns"):
@@ -155,11 +166,17 @@ class SQLiteRepository:
         self, kind: str, query: str, limit: int, offset: int, *,
         status: str | None = None, document_id: str | None = None,
         claim_id: str | None = None, case_id: str | None = None,
+        entity_id: str | None = None, event_status: str | None = None,
+        review_state: str | None = None, source_kind: str | None = None,
+        collection_day: str | None = None,
     ) -> BrowsePage[DocumentSummaryDTO | ClaimSummaryDTO | CaseSummaryDTO | PatternSummaryDTO]:
         tables = {"documents": "documents", "claims": "claims", "cases": "cases", "patterns": "patterns"}
         table = tables[kind]
         conditions = []
         values: list[object] = []
+        if collection_day is not None:
+            conditions.append("date(json_extract(t.payload, '$.ingested_at'), '+8 hours') = ?")
+            values.append(collection_day)
         if kind == "claims":
             conditions.append("t.active = 1")
         if kind == "cases":
@@ -169,6 +186,25 @@ class SQLiteRepository:
         if status:
             conditions.append("json_extract(t.payload, '$.status') = ?")
             values.append(status)
+        for field, value in (("event_status", event_status), ("review_state", review_state),
+                             ("source_kind", source_kind)):
+            if field == "event_status" and value == "unmarked":
+                conditions.append("json_extract(t.payload, '$.event_status') IS NULL")
+            elif value is not None:
+                conditions.append(f"json_extract(t.payload, '$.{field}') = ?")
+                values.append(value)
+        if entity_id is not None:
+            if kind == "patterns":
+                conditions.append(
+                    "EXISTS (SELECT 1 FROM pattern_cases pc JOIN cases cs ON cs.id=pc.case_id "
+                    "WHERE pc.pattern_id=t.id AND pc.membership='member' "
+                    "AND COALESCE(json_extract(cs.payload,'$.status'),'active')='active' "
+                    "AND cs.primary_entity_id=?)"
+                )
+            else:
+                conditions.append("json_extract(t.payload, '$.subject.entity_id') = ?"
+                                  if kind == "claims" else "t.primary_entity_id = ?")
+            values.append(entity_id)
         if document_id:
             conditions.append(
                 "t.document_id = ?" if kind == "claims" else
@@ -221,12 +257,13 @@ class SQLiteRepository:
                  WHERE c.document_id=t.id AND c.active=1 AND cc.role='action'
                  AND COALESCE(json_extract(cs.payload,'$.status'),'active')='active') AS case_count""",
             "claims": """t.id, t.document_id, json_extract(d.payload,'$.title') AS document_title,
+                json_extract(d.payload,'$.ingested_at') AS document_ingested_at,
                 json_extract(t.payload,'$.subject') AS subject, json_extract(t.payload,'$.predicate') AS predicate,
                 json_extract(t.payload,'$.object') AS object, json_extract(t.payload,'$.modality') AS modality,
                 json_extract(t.payload,'$.event_status') AS event_status, json_extract(t.payload,'$.event_time') AS event_time,
                 json_extract(t.payload,'$.evidence.quote') AS evidence_quote,
                 json_extract(t.payload,'$.review_state') AS review_state""",
-            "cases": """t.id, json_extract(t.payload,'$.subject_name') AS subject_name,
+            "cases": """t.id, t.primary_entity_id, json_extract(t.payload,'$.subject_name') AS subject_name,
                 json_extract(t.payload,'$.action') AS action, json_extract(t.payload,'$.target') AS target,
                 json_extract(t.payload,'$.outcome_summary') AS outcome_summary,
                 json_extract(t.payload,'$.review_state') AS review_state""",
@@ -240,6 +277,7 @@ class SQLiteRepository:
         }
         join = " JOIN documents d ON d.id=t.document_id" if kind == "claims" else ""
         with self._session() as db:
+            db.execute("BEGIN")
             total = db.execute(f"SELECT count(*) FROM {table} t{join}{where}", values).fetchone()[0]
             rows = db.execute(
                 f"SELECT {projections[kind]} FROM {table} t{join}{where} ORDER BY {order} LIMIT ? OFFSET ?",
@@ -255,6 +293,16 @@ class SQLiteRepository:
                     data["object"] = EntityRef.model_validate_json(data["object"])
                     items.append(ClaimSummaryDTO(**data))
                 elif kind == "cases":
+                    sources = db.execute(
+                        "SELECT d.id AS document_id, json_extract(d.payload,'$.title') AS document_title, "
+                        "json_extract(d.payload,'$.ingested_at') AS ingested_at, min(c.id) AS claim_id "
+                        "FROM case_claims cc JOIN claims c ON c.id=cc.claim_id "
+                        "JOIN documents d ON d.id=c.document_id "
+                        "WHERE cc.case_id=? AND cc.role='action' AND c.active=1 "
+                        "GROUP BY d.id ORDER BY ingested_at DESC, d.id",
+                        (data['id'],),
+                    ).fetchall()
+                    data['sources'] = [CaseSourceDTO(**dict(source)) for source in sources]
                     items.append(CaseSummaryDTO(**data))
                 else:
                     witnesses = db.execute(
@@ -272,6 +320,68 @@ class SQLiteRepository:
                     data["promotion_checks"] = [PromotionCheck.model_validate(item) for item in json.loads(data["promotion_checks"] or "[]")]
                     items.append(PatternSummaryDTO(**data))
         return BrowsePage(items=items, total=total, limit=limit, offset=offset, has_more=offset + len(items) < total)
+
+    def browse_document_days(
+        self, query: str, limit: int, offset: int, *,
+        status: str | None = None, source_kind: str | None = None,
+    ) -> DocumentDayPageDTO:
+        conditions, values = [], []
+        for field, value in (("status", status), ("source_kind", source_kind)):
+            if value is not None and (field != "status" or value):
+                conditions.append(f"json_extract(payload, '$.{field}') = ?")
+                values.append(value)
+        if query.strip():
+            conditions.append("(" + " OR ".join(
+                f"instr(casefold_text(json_extract(payload, '$.{field}')), ?) > 0"
+                for field in ("title", "source_url", "normalized_text")
+            ) + ")")
+            values.extend([query.strip().casefold()] * 3)
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        grouped = (
+            "SELECT date(json_extract(payload,'$.ingested_at'), '+8 hours') AS day, "
+            "count(*) AS document_count FROM documents" + where + " GROUP BY day"
+        )
+        with self._session() as db:
+            db.execute("BEGIN")
+            totals = db.execute(
+                f"SELECT count(*) AS days, coalesce(sum(document_count), 0) AS documents FROM ({grouped})",
+                values,
+            ).fetchone()
+            rows = db.execute(
+                grouped + " ORDER BY day DESC LIMIT ? OFFSET ?", [*values, limit, offset]
+            ).fetchall()
+        items = [DocumentDayDTO(**dict(row)) for row in rows]
+        return DocumentDayPageDTO(
+            items=items, total=totals['days'], document_total=totals['documents'],
+            limit=limit, offset=offset, has_more=offset + len(items) < totals['days'],
+        )
+
+    def browse_entities(
+        self, query: str, limit: int, offset: int, *, entity_id: str | None = None
+    ) -> BrowsePage[EntityOptionDTO]:
+        conditions, values = [], []
+        if entity_id is not None:
+            conditions.append("e.id = ?")
+            values.append(entity_id)
+        if query.strip():
+            conditions.append(
+                "(instr(casefold_text(json_extract(e.payload,'$.name')),?) > 0 OR "
+                "EXISTS (SELECT 1 FROM entity_aliases a WHERE a.entity_id=e.id "
+                "AND instr(casefold_text(json_extract(a.payload,'$.alias')),?) > 0))"
+            )
+            values.extend([query.strip().casefold()] * 2)
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        with self._session() as db:
+            db.execute("BEGIN")
+            total = db.execute("SELECT count(*) FROM entities e" + where, values).fetchone()[0]
+            rows = db.execute(
+                "SELECT e.id, json_extract(e.payload,'$.name') AS name, "
+                "json_extract(e.payload,'$.kind') AS kind FROM entities e" + where
+                + " ORDER BY name,e.id LIMIT ? OFFSET ?", [*values, limit, offset],
+            ).fetchall()
+        items = [EntityOptionDTO(**dict(row)) for row in rows]
+        return BrowsePage(items=items, total=total, limit=limit, offset=offset,
+                          has_more=offset + len(items) < total)
 
     def browse_origin_groups(self, query: str, limit: int, offset: int) -> BrowsePage[OriginGroupDTO]:
         base = """SELECT json_extract(payload,'$.origin_group_id') AS id,
@@ -494,7 +604,8 @@ class SQLiteRepository:
             return db.execute("SELECT revision FROM discovery_revision WHERE id = 1").fetchone()[0]
 
     def save_patterns(
-        self, patterns: Sequence[PatternDTO], *, expected_revision: int | None = None
+        self, patterns: Sequence[PatternDTO], *, expected_revision: int | None = None,
+        completed_run: DiscoveryRunDTO | None = None,
     ) -> None:
         with self._session() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -503,6 +614,32 @@ class SQLiteRepository:
                 raise RuntimeError("data changed during discovery; rerun discovery")
             for pattern in patterns:
                 self._save_pattern(db, pattern)
+            if completed_run is not None:
+                db.execute(
+                    "INSERT INTO discovery_runs(id,mode,completed_at,payload) VALUES (?,?,?,?)",
+                    (completed_run.id, completed_run.mode, completed_run.completed_at.isoformat(),
+                     completed_run.model_dump_json()),
+                )
+
+    def latest_discovery_run(self, mode: str) -> DiscoveryRunDTO | None:
+        with self._session() as db:
+            row = db.execute(
+                "SELECT payload FROM discovery_runs WHERE mode=? ORDER BY completed_at DESC, rowid DESC LIMIT 1",
+                (mode,),
+            ).fetchone()
+        return DiscoveryRunDTO.model_validate_json(row['payload']) if row else None
+
+    def browse_discovery_runs(self, mode: str, limit: int, offset: int) -> BrowsePage[DiscoveryRunSummaryDTO]:
+        with self._session() as db:
+            db.execute("BEGIN")
+            total = db.execute("SELECT count(*) FROM discovery_runs WHERE mode=?", (mode,)).fetchone()[0]
+            rows = db.execute(
+                "SELECT json_remove(payload,'$.snapshots') AS payload FROM discovery_runs WHERE mode=? "
+                "ORDER BY completed_at DESC, rowid DESC LIMIT ? OFFSET ?", (mode, limit, offset),
+            ).fetchall()
+        items = [DiscoveryRunSummaryDTO.model_validate_json(row['payload']) for row in rows]
+        return BrowsePage(items=items, total=total, limit=limit, offset=offset,
+                          has_more=offset + len(items) < total)
 
     @staticmethod
     def _save_pattern(db: sqlite3.Connection, pattern: PatternDTO) -> None:

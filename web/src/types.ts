@@ -14,6 +14,8 @@ export type Doc = {
   title: string
   raw_text: string
   normalized_text: string
+  source_segments?: { start: number; end: number; kind: 'body' | 'comment' | 'boilerplate' | 'unknown'; speaker?: string | null; reason?: string | null }[]
+  cleaning_version?: string | null
   source_url: string | null
   source_kind: string
   extraction_mode?: Mode | null
@@ -38,6 +40,8 @@ export type Claim = {
   qualifiers: Record<string, unknown>
   causal_relation: string
   evidence: { quote: string; start?: number | null; end?: number | null }
+  source_section?: 'body' | 'comment' | 'unknown'
+  speaker?: string | null
   review_state: string
 }
 
@@ -135,7 +139,7 @@ export type DetailRoute = {
   claimId?: string
 }
 
-export type BrowsePage<T> = { items: T[]; total: number; limit: number; offset: number; has_more: boolean }
+export type BrowsePage<T> = { items: T[]; total: number; limit: number; offset: number; has_more: boolean; search_warning?: string | null }
 export type DocumentSummary = {
   id: string; title: string; preview: string; status: string; error: string | null
   source_url: string | null; source_kind: string; extraction_mode: Mode | null
@@ -143,18 +147,32 @@ export type DocumentSummary = {
   claim_count: number; case_count: number
 }
 export type ClaimSummary = {
-  id: string; document_id: string; document_title: string; subject: EntityRef; predicate: string
+  id: string; document_id: string; document_title: string; document_ingested_at: string; subject: EntityRef; predicate: string
   object: EntityRef; modality: string; event_status: string | null; event_time: string | null
-  evidence_quote: string; review_state: string
+  evidence_quote: string; review_state: string; match_kind?: 'keyword' | 'similar' | null
 }
 export type CaseSummary = {
-  id: string; subject_name: string; action: string; target: string | null
-  outcome_summary: string | null; review_state: string
+  id: string; primary_entity_id: string; subject_name: string; action: string; target: string | null
+  outcome_summary: string | null; review_state: string; match_kind?: 'keyword' | 'similar' | null
+  sources: { document_id: string; document_title: string; ingested_at: string; claim_id: string }[]
 }
 export type PatternSummary = {
   id: string; name: string; statement_text: string | null; actor: string | null
   subject_names: string[]; status: string; evidence_level: string; case_count: number
   stats: Pattern['stats']; promotion_checks: PromotionCheck[]
+}
+export type DocumentDaySummary = { day: string; document_count: number }
+export type DocumentDaysPage = BrowsePage<DocumentDaySummary> & { document_total: number }
+export type DiscoveryChange = {
+  kind: 'new' | 'updated' | 'retired'; pattern: PatternSummary; previous_status: string | null
+  members: { case_id: string; subject_name: string }[]
+  added_case_ids: string[]; removed_case_ids: string[]; outcome_changed_case_ids: string[]
+  definition_changed: boolean; evidence_changed: boolean; promoted: boolean
+}
+export type DiscoveryRun = {
+  id: string; mode: Mode; started_at: string; completed_at: string; input_revision: number
+  pattern_ids: string[]; new_count: number; updated_count: number; retired_count: number; unchanged_count: number
+  changes: DiscoveryChange[]
 }
 export type CaptureInput =
   | { kind: 'text'; text: string; title?: string; source_url?: string }
@@ -172,11 +190,20 @@ export type CapturePageProps = {
   onRetry: (id: string) => void
 }
 
+export type EntityOption = { id: string; name: string; kind: string }
+export type LibraryFilters = {
+  status?: string; source_kind?: string; document_id?: string; entity_id?: string
+  event_status?: string; review_state?: string; collection_day?: string; document_page?: string
+  search_mode?: 'keyword' | 'related'; pattern_view?: 'recent' | 'library'; discovery_run?: string
+}
+export type LibraryNavigation = { query?: string; page?: number; filters?: LibraryFilters }
+
 export type LibraryPageProps = {
   kind: Page
   query: string
   page: number
-  onNavigate: (patch: { query?: string; page?: number }) => void
+  filters?: LibraryFilters
+  onNavigate: (patch: LibraryNavigation) => void
   onOpen: (kind: DetailRoute['kind'], id: string, claimId?: string) => void
   onDiscover: () => Promise<void>
 }
@@ -185,7 +212,7 @@ export type ReaderPageProps = {
   route: DetailRoute
   onOpen: (kind: DetailRoute['kind'], id: string, claimId?: string) => void
   onBack: () => void
-  onProcess: (documentId: string) => Promise<ProcessResult>
+  onProcess: (documentId: string, includeCommentStarts?: number[]) => Promise<ProcessResult>
   onDiscover: () => Promise<void>
   attempts: Record<string, ProcessingAttempt>
   onChanged: () => void

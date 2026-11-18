@@ -5,7 +5,7 @@ from pathlib import Path
 
 def test_business_modules_do_not_import_each_other_or_storage():
     root = Path(__file__).resolve().parents[2] / "src" / "baseline"
-    modules = {"ingest", "extract", "resolve", "cases", "discovery", "review", "store"}
+    modules = {"ingest", "extract", "resolve", "cases", "discovery", "retrieval", "review", "store"}
     forbidden = modules | {"services", "api", "cli", "mcp_server"}
     violations = []
     for name in modules - {"store"}:

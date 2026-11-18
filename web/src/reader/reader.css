@@ -52,3 +52,17 @@
   .reader-page .reader-header h2 { font-size: 22px; }
   .reader-page .reader-tab { padding: 9px 12px 10px; }
 }
+
+.reader-narrative p{margin:0 0 14px;line-height:1.9;white-space:pre-wrap;overflow-wrap:anywhere}
+.reader-narrative p:last-child{margin-bottom:0}
+
+.source-segment { border-top: 1px solid var(--line, #dedbd4); padding: 10px 0; }
+.source-segment summary { cursor: pointer; font-size: 13px; }
+.source-segment pre { max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.comment-choice { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+
+.source-preview-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0; }
+.source-preview-filters input { min-width: 0; flex: 1; }
+ .source-preview-tags { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.source-preview-tags button { font-size: 12px; padding: 4px 9px; }
+.source-preview-tags button[aria-pressed=true] { color: #fff; background: #306348; border-color: #306348; }
