@@ -1,5 +1,26 @@
 # Baseline — 数据契约与接口（Contract Freeze v1）
 
+## 2026-11-18 分模块索引（覆盖先前常驻筛选条）
+
+- 主导航为单层水平导航；资料默认收录日目录，Claim/Case 默认描述查询，Pattern 默认最近完成的 live 发现变化。主体/来源选项按需展开，状态独立标签，URL 保留条件、日期目录页及日内页。
+- `GET /api/document-days?query=&status=&source_kind=&limit=&offset=` 返回 `DocumentDayPageDTO`：`items=[{day,document_count}]`、`document_total`（匹配文章数）及标准分页字段，total 为日期数。日期以 ingested_at 的 Asia/Shanghai 收录日为准。`/api/library/documents` 增加 `collection_day=YYYY-MM-DD`，与目录使用相同搜索/硬条件。
+- Claim摘要增加 `document_ingested_at`；Case摘要增加 `primary_entity_id`、`sources=[{document_id,document_title,ingested_at,claim_id}]`，来源只取仍 active 的行动关联，每篇文章一次，待审来源仍可查看，摘要不替代Case成立资格检查。
+- Claim/Case列表增加 `search_mode=keyword|related`，旧客户端默认keyword，Web非空查询默认related；摘要 `match_kind=keyword|similar|null`。相关检索先应用所有硬条件再排序/分页；整串已知名称或别名按实际主体/对象参与者匹配，显式entity_id仍保持主主体语义。Case查询纳入行动引句，模型失败返回关键词结果及分页外壳 `search_warning`。查询不写业务关系。
+- `GET /api/discovery-runs?mode=live&limit=&offset=` 返回 `BrowsePage[DiscoveryRunSummaryDTO]`，按完成时间倒序；包括id、mode、started_at、completed_at、input_revision、pattern_ids、new/updated/retired/unchanged_count及changes。change含kind(new/updated/retired)、pattern摘要、previous_status、members(case_id/subject_name)、added/removed_case_ids、outcome_changed_case_ids、definition_changed、evidence_changed、promoted。retired表示退出本轮有效结果，可能为归档、替代或争议，保留真实status。无记录返回空列表。
+- `Repository.save_patterns(...,completed_run=DiscoveryRunDTO)` 将轮次及模式批次在同一事务保存，失败或revision冲突一同回滚；成功零结果也记录完成轮。内部snapshots用于下一轮比较，不返回HTTP。对比上一完成轮最终内容而非version增量，排除集合顺序及中间needs_recompute噪声；首轮已有模式作存量基线，历史身份恢复属于更新。fixture/live历史分别读取。
+
+## 2026-11-18 组合筛选与可追溯清洗（已实现）
+
+- `/api/library/{kind}` 保留关键词及关联参数，新增可选 `entity_id`（Claim 主语／Case 主体／Pattern 有效成员主体）、`event_status`（Claim）、`review_state`（Claim/Case）、`source_kind`（Document）。字段之间 AND，筛选先于计数与分页；不支持的组合返回 400。
+- `GET /api/entities?query=&limit=20&offset=0&entity_id=` 返回 `BrowsePage[EntityOptionDTO]`，选项为 `{id,name,kind}`，名称或别名匹配，entity_id 可精确恢复选中项。主体按身份筛选，不按显示名模糊过滤。
+- 前端 `filters` 随列表 URL 保留；改变筛选回第一页。文章来源类型、来源文章、独立来源组为不同概念。
+- Claim/Case 连续句是确定性的显示视图，不回写原始陈述或作为发现材料；发生状态与来源模态使用独立标签，原谓词作用域保留；Case.target 独立成句，不假定为动词宾语。结果和机制分别表达。
+- `DocumentDTO.source_segments=[]`、`cleaning_version=null` 向后兼容；每段 `{start,end,kind:body|comment|boilerplate|unknown,speaker?,reason?}` 使用稳定 normalized_text 坐标，原文和 hash 不变。`ClaimDTO.source_section=unknown`、`speaker=null` 由程序匹配证据所在分区赋值，不信任模型自行声明归属。
+- Live 处理以 v5 提示词选择正文／待判定段落；独立杂项与评论默认不发送。`POST /api/process` 可选 `include_comment_starts=[]` 只允许显式选择有发言者的评论段起点，保留评论者，不自动确认来源组。优先使用 `evidence.paragraph_ids=[id,...]` 引用输入段落，由程序恢复首尾段落之间的连续原文（允许包含原始媒体占位，不允许跨未选评论）；也兼容 `evidence.paragraph_id` 加 quote 的段内定位。仅空白差异允许唯一映射回精确原文，重叠重复也视为歧义；字符修改或跨排除区拼接仍待审。
+
+- 筛选状态标签单选可取消，主体/文章按需搜索分页平铺；文章按 ingested_at 上海收录日期进入目录。
+- 查询值 `event_status=unmarked` 匹配 JSON null 或缺字段，与 uncertain 分开；不写入 Claim 状态枚举。
+
 ## 2026-11-16 行动证据与模式语义修订（覆盖旧聚类描述）
 
 - `ClaimDTO.event_status` 独立于来源模态：`actual/planned/negated/uncertain/null`。只有实际行动才可组装实际行动 Case；未知状态的旧抽取须重抽或人工修正。计划、观点、否定和背景 Claim 继续保留，不作为实际采用或已观察结果。
@@ -14,7 +35,7 @@
 - `DocumentDTO.extraction_mode: fixture | live | null` 保存最近一次抽取的模式，独立于 `source_kind`；旧记录缺失时为 null。证据与 MCP 文档摘要也返回该字段。
 - 输入或反馈后，受影响的 `active`、`candidate` Pattern 转为 `needs_recompute`；`disputed` 保留给有争议或无法唯一确定后继的模式。重新发现按实际证据重新判定。旧数据库中的 `disputed` 曾混合两种含义，不能自动可靠区分。
 - `POST /api/process` 的部分分段失败返回 422，`detail` 包含完整处理报告及 `errors`，已保存的产物可继续读取；`GET /api/claims/{id}` 读取 Claim，`POST /api/evidence/batch` 批量返回证据，证据包含完整 Claim 和来源。
-- `GET /api/cases`、`GET /api/patterns` 支持 `limit` 和 `offset`；MCP 的案例与模式搜索同时返回 `has_more`，页面连续读取全部批次。
+- `GET /api/cases`、`GET /api/patterns` 支持 `limit` 和 `offset`；MCP 的案例与模式搜索同时返回 `has_more`。Web 主列表使用 `/api/library/{kind}` 按页读取摘要。
 - `EntityRef.resolved_name: str | None = None` 保存根据文内上下文解析的主体名称；`text` 和 evidence.quote 保留原文提及。代词不注册为全局别名。
 - `GET /api/documents/{document_id}/processing` 返回 `DocumentProcessingDTO`：`document_id`、`claim_count`、`case_draft_count`、`case_count`、`case_ids`、`unbuilt_cases`。每项未形成 Case 的记录含 `draft_id`、`subject_text`、`action`、`claim_ids`、`reason`；由现有草稿及当前证据计算，不新增任务表。`POST /api/process` 也返回这些字段及既有 mode/errors。
 - `PatternDTO.promotion_checks` 默认空数组；每项 `PromotionCheck` 为 `key`、`label`、`passed`、`current: int | None`、`required: int | None`。发现时保存实际机制复核、行动证据、独立主体、独立来源四项结果，界面不从状态猜测未晋级原因。
@@ -57,13 +78,14 @@
 | `patterns` | `id`, `name`, `mechanism`, `summary`, `conditions_json`, `generated_tags_json`, `status`, `evidence_level`, `version`, `created_at`, `updated_at`, `review_lock?` | 稳定 ID；无证据不升级 active |
 | `pattern_cases` | `(pattern_id, case_id)`, `membership`, `outcome` | 成员关系与效果评价分开；不可重复计算 |
 | `pattern_versions` | `id`, `pattern_id`, `version`, `snapshot_json`, `change_reason`, `created_at` | 改变定义/条件时记录历史 |
+| `discovery_runs` | `id`, `mode`, `completed_at`, `payload` | 已实现；最终快照与模式批次同事务保存，按 live/fixture 分开读取 |
 | `feedback` | `id`, `target_type`, `target_id`, `operation`, `payload_json`, `reason`, `created_at` | 所有人工操作可重放，不被批处理清除 |
 | `jobs` | `id`, `kind`, `status`, `input_ref`, `error`, `started_at`, `finished_at` | 失败可重试；进度可见 |
 | `embeddings` | `object_type`, `object_id`, `model_id`, `content_hash`, `vector_blob` | 缓存按模型版本/内容匹配；可重建 |
 
 `source_profiles`（机构/媒体持久评级）、`metric_observations`（多指标快照与时间序列）、`baseline_run_stats` 等可以在首轮闭环之后新增；V1 可以先用 `qualifiers_json` 保存单条 Metric Claim 的数值、单位、期间与口径，不需要为未来统计建立大量空表。
 
-目标索引：documents(content_hash/source_url)、claims(document_id/subject_entity_id/canonical_group_id)、cases(primary_entity_id)、pattern_cases(case_id)、feedback(target_type,target_id)、embeddings(object_type,object_id,model_id)。当前检索在 Python 中对 DTO JSON 做大小写不敏感的子串匹配；FTS5 和语义召回是后续目标。
+目标索引：documents(content_hash/source_url)、claims(document_id/subject_entity_id/canonical_group_id)、cases(primary_entity_id)、pattern_cases(case_id)、feedback(target_type,target_id)、embeddings(object_type,object_id,model_id)。当前列表关键词查询在 SQLite 中使用 Unicode casefold 子串匹配，硬条件先于计数和分页；Claim/Case 的 related 查询由服务层对筛选后的候选排序，规则见本文分模块索引契约。MCP 旧搜索仍在 Python 中匹配字符串；FTS5 尚未接入。检索向量缓存仅在进程内，`embeddings` 表尚未用于生产发现缓存。
 
 ## 2. Pydantic 公开契约
 
@@ -293,7 +315,7 @@ Contract Freeze 后：
 - `must_link` 和 `cannot_link` 对最终结果生效；按 must-link 连通分量处理 cannot-link。真正冲突会报错并要求审核；当前没有单独审核队列。Claim/实体、Case、Pattern 各阶段消费前应用对应反馈，统计和晋级在最终反馈后执行。
 - `QueryService` 支持 `get_baseline` 及 Pattern 状态、Case 主体筛选；MCP 支持输入处理、发现和读取。HTTP API 以 Pydantic DTO 导出 OpenAPI，前端不直接访问存储。错误通过非成功状态码返回可读信息。
 - HTTP 路由和字段以运行服务生成的 `/docs`、`/openapi.json` 为准。正文和 URL 可通过 HTTP 导入；文件上传及 CSV HTTP 接口尚未实现。
-- 列表读取新增 `GET /api/library/{kind}`（`kind=documents|claims|cases|patterns`）与 `GET /api/origin-groups`，返回统一分页外壳 `BrowsePage<T> = {items, total, limit, offset, has_more}`；摘要 DTO 为 `DocumentSummaryDTO`、`ClaimSummaryDTO`、`CaseSummaryDTO`、`PatternSummaryDTO` 和 `OriginGroupDTO`，不返回原文全文或 witness 全量，筛选与计数在 SQLite 内完成。旧 `/api/documents`、`/api/claims`、`/api/cases`、`/api/patterns` 返回结构与 MCP 保持可用。
+- 列表读取使用 `GET /api/library/{kind}`（`kind=documents|claims|cases|patterns`）与 `GET /api/origin-groups`，返回统一分页外壳 `BrowsePage<T> = {items, total, limit, offset, has_more, search_warning}`，search_warning 可空；摘要 DTO 为 `DocumentSummaryDTO`、`ClaimSummaryDTO`、`CaseSummaryDTO`、`PatternSummaryDTO` 和 `OriginGroupDTO`，不返回原文全文或 witness 全量。关键词查询的筛选、计数及分页在 SQLite 内完成；related 查询先硬筛选再由服务层排序、计数和分页。旧 `/api/documents`、`/api/claims`、`/api/cases`、`/api/patterns` 返回结构与 MCP 保持可用。
 - 文档关联 Case 的列表及计数以当前有效的行动 Claim 关系为准；按 Case 查关联 Pattern 仅返回 `membership=member`。列表检索匹配展示字段的实际文本并使用 Unicode casefold，不匹配 JSON 转义表示。
 - 反馈 P0 包括原 §2.4 的操作、`set_origin_group`、`include_case`。`rename`、`retag`、`mark_case_counterexample`、`mark_case_irrelevant`、`mark_case_support` 分别映射到 `rename_pattern`、`retag_pattern`、`mark_counterexample`、`exclude_case`、`include_case`。
 

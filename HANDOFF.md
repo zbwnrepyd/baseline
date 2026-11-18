@@ -7,7 +7,7 @@
 ```text
 你是 Baseline 项目的 Agent <A/B/C/D>，负责 <模块名>。
 
-工作区：<worktree 路径>，分支 agent/<x>，基于派发时确认的当前主分支或指定契约提交。
+工作区：<worktree 路径>，分支 codex/<任务名>，基于派发时确认的当前分支或指定契约提交。
 先读 AGENTS.md，再读 CONTRACTS.md 中与你相关的部分，以及 PARALLEL_PLAN.md 里你的那一节。
 
 目标：<一两句话，说明做完后系统多了什么能力>
@@ -25,13 +25,13 @@
 
 契约不够用时：不要自己改 domain/ 或 store/，把需要的最小改动告诉主 Agent，然后先用现有契约继续做能做的部分。
 
-做完后提交到你的分支，并按 HANDOFF.md 第 2 节写交接报告。
+做完后按当前任务授权提交到你的分支，未获提交授权则保留改动并说明；按 HANDOFF.md 第 2 节写交接报告。
 ```
 
 ## 2. 交接报告模板（子 Agent 完成时返回）
 
 ```text
-Agent：<A/B/C/D>　分支：agent/<x>　最后一个 commit：<hash>
+Agent：<A/B/C/D>　分支：codex/<任务名>　最后一个 commit：<hash 或未提交说明>
 改动的文件：<列表>
 如何运行：<命令>
 测试：<通过数 / 总数>，新增 <测试名>
@@ -42,15 +42,18 @@ Agent：<A/B/C/D>　分支：agent/<x>　最后一个 commit：<hash>
 
 ## 3. Git 命令
 
+Codex 桌面优先使用原生工作树创建、归档和恢复工具；下面是没有原生工具时的 CLI 示例。先确认基线和已有改动，不假定当前任务基于 `main`；提交、推送按当前任务授权执行。
+
 ```bash
-# 派发：每个子 Agent 一个 worktree
-git worktree add ../baseline-new -b agent/new main
+# 派发：以下以当前 HEAD 为已确认基线，不包含未提交改动
+baseline_task_base=$(git rev-parse HEAD)
+git worktree add ../baseline-new -b codex/new "$baseline_task_base"
 
 # 合入前检查是否只改了自己的路径
-git diff --name-only main...agent/new
+git diff --name-only "$baseline_task_base"...codex/new
 
 # 合入门禁：测试通过才提交
-git merge --no-ff --no-commit agent/new
+git merge --no-ff --no-commit codex/new
 uv run pytest -q
 uv run ruff check .
 # 门禁通过后按当前任务的提交授权集成；失败时先检查工作区，避免覆盖原有改动。

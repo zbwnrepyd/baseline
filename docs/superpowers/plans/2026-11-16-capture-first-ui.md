@@ -1,6 +1,6 @@
 # 采集优先的证据研究台：设计与并行实施方案
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. 本文是待实施方案，不代表功能已经完成；步骤用 checkbox 跟踪。
+> 历史设计与任务拆分，实施结果见[采集界面交接](../../handoffs/2026-11-17-capture-first-ui.md)。原始复选框未回填，不代表当前待办；导航、列表和筛选已由[分模块索引设计](../specs/2026-11-18-module-index-design.md)取代。当前能力与剩余验收见[README](../../../README.md)，不重新执行下列任务。
 
 **Goal:** 让用户持续粘贴片段并保存提取，需要判断时进入完整阅读页，任何结果都能回到原文。
 

@@ -5,10 +5,25 @@ from uuid import NAMESPACE_URL, uuid5
 import httpx
 from pydantic import ValidationError
 
-from baseline.domain.models import ExtractionResult
+from baseline.domain.models import ExtractionResult, SourceSegment
 
 
-def parse_result(payload, document_id, text, extractor_id, prompt_version):
+def _locate_quote(text, quote, start, end):
+    window = text[start:end]
+    found = window.find(quote)
+    if found >= 0:
+        return (start + found, start + found + len(quote)) if window.find(quote, found + 1) < 0 else (None, None)
+    positions = [i for i in range(start, end) if not text[i].isspace()]
+    compact = "".join(text[i] for i in positions)
+    needle = "".join(quote.split())
+    found = compact.find(needle) if needle else -1
+    if found >= 0 and compact.find(needle, found + 1) < 0:
+        return positions[found], positions[found + len(needle) - 1] + 1
+    return None, None
+
+
+def parse_result(payload, document_id, text, extractor_id, prompt_version, *, paragraphs=None,
+                 source_segments=None, all_segments=None):
     if not isinstance(payload, dict):
         raise TypeError("model extraction must be a JSON object")
     payload = copy.deepcopy(payload)
@@ -24,13 +39,50 @@ def parse_result(payload, document_id, text, extractor_id, prompt_version):
             raise TypeError("invalid claim")
         claim["document_id"] = document_id
         claim.pop("id", None)
+        claim.pop("source_section", None)
+        claim.pop("speaker", None)
         evidence = claim.get("evidence")
         if isinstance(evidence, dict):
+            cited = evidence.pop("paragraph_ids", None)
+            cited_bounds = None
+            if cited is not None:
+                if (not isinstance(cited, list) or not cited or not all(isinstance(p, str) for p in cited)
+                        or any(p not in (paragraphs or {}) for p in cited)):
+                    raise ValueError("evidence paragraph_ids must reference supplied paragraphs")
+                cited_bounds = (min(paragraphs[p][0] for p in cited),
+                                max(paragraphs[p][1] for p in cited))
+                evidence["quote"] = text[slice(*cited_bounds)]
             quote = evidence.get("quote")
-            start = text.find(quote) if isinstance(quote, str) and quote else -1
-            unique = start >= 0 and text.find(quote, start + 1) == -1
-            evidence["start"] = start if unique else None
-            evidence["end"] = start + len(quote) if unique else None
+            paragraph_id = evidence.pop("paragraph_id", None)
+            bounds = cited_bounds or ((paragraphs or {}).get(paragraph_id) if paragraph_id else (0, len(text)))
+            start, end = (_locate_quote(text, quote, *bounds)
+                          if bounds and isinstance(quote, str) and quote else (None, None))
+            if start is not None and source_segments is not None:
+                related = [s for s in source_segments if s.start < end and s.end > start]
+                coverage = related
+                if cited_bounds:
+                    coverage = related + [s for s in (all_segments or [])
+                                          if s.kind == "boilerplate" and s.start < end and s.end > start]
+                cursor = start
+                covered = True
+                for segment in sorted(coverage, key=lambda s: s.start):
+                    if text[cursor:max(cursor, segment.start)].strip():
+                        covered = False
+                    cursor = max(cursor, segment.end)
+                covered &= not text[min(cursor, end):end].strip()
+                if not related or not covered or any(s.kind == "boilerplate" for s in related):
+                    start, end = None, None
+                else:
+                    kinds = {s.kind for s in related}
+                    speakers = {s.speaker for s in related if s.speaker}
+                    claim["source_section"] = "comment" if kinds == {"comment"} else "body" if kinds == {"body"} else "unknown"
+                    claim["speaker"] = next(iter(speakers)) if len(speakers) == 1 else None
+                    if (claim["source_section"] == "unknown" or "\ufffd" in text[start:end]
+                            or (kinds == {"comment"} and len(speakers) != 1)):
+                        claim["review_state"] = "needs_review"
+            evidence["start"], evidence["end"] = start, end
+            if start is not None:
+                evidence["quote"] = text[start:end]
     result = ExtractionResult.model_validate(payload)
     for draft in result.case_drafts:
         if sum(ref.role == "action" for ref in draft.claim_refs) != 1:
@@ -86,6 +138,8 @@ class CompatibleExtractor:
         client: httpx.Client | None = None,
         prompt_version: str = "v4",
         chunk_size: int = 12000,
+        source_segments: list[SourceSegment] | None = None,
+        include_comment_starts: list[int] | None = None,
     ):
         if not base_url or not model:
             raise ValueError("MODEL_BASE_URL and MODEL_NAME are required for live extraction")
@@ -97,6 +151,8 @@ class CompatibleExtractor:
         self.client = client
         self.prompt_version = prompt_version
         self.chunk_size = chunk_size
+        self.source_segments = source_segments
+        self.include_comment_starts = set(include_comment_starts or [])
 
     def extract(self, document_id: str, text: str) -> ExtractionResult:
         if not text.strip():
@@ -156,14 +212,47 @@ class CompatibleExtractor:
             "不能只截取缺主语的谓语片段；引句包含明确行动者及代词所需的上文，"
             "以连续原文保留必要上下文，不拼接改写引句。"
         )
+        if self.source_segments is not None:
+            prompt += (
+                "输入按[段落 p数字]标识原文区间，标识不是正文。"
+                "优先输出evidence:{paragraph_ids:[段落ID]}，quote可省略；引用支持本条陈述及主体指代"
+                "所需的段落，程序将生成首尾段落之间完整连续的原文引句，保留中间媒体占位。"
+                "不得跨不同评论者引用。也兼容evidence:{paragraph_id,quote}，quote必须逐字连续。"
+                "[评论 发言者]表示读者或作者回复，不能归为正文作者观点；代词仅在发言者明确时解析。"
+                "不得省略中间句拼接引句，不得改写字词或数字。"
+            )
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         claims, drafts, errors, origin = [], [], [], None
+        selected_any = False
         for index, (offset, chunk) in enumerate(chunks(text, self.chunk_size)):
+            paragraphs = None
+            local_segments = None
+            all_segments = None
+            model_text = chunk
+            if self.source_segments is not None:
+                paragraphs, local_segments, all_segments, parts = {}, [], [], []
+                for segment in self.source_segments:
+                    if segment.end <= offset or segment.start >= offset + len(chunk):
+                        continue
+                    start, end = max(segment.start, offset) - offset, min(segment.end, offset + len(chunk)) - offset
+                    local = segment.model_copy(update={"start": start, "end": end})
+                    all_segments.append(local)
+                    if segment.kind == "boilerplate" or (segment.kind == "comment" and segment.start not in self.include_comment_starts):
+                        continue
+                    key = f"p{segment.start}"
+                    paragraphs[key] = (start, end)
+                    local_segments.append(local)
+                    attribution = f"[评论 发言者：{segment.speaker or '未知'}]" if segment.kind == "comment" else ""
+                    parts.append(f"[段落 {key}]{attribution}\n{chunk[start:end]}")
+                if not parts:
+                    continue
+                model_text = "\n\n".join(parts)
+            selected_any = True
             request = {
                 "model": self.model,
                 "messages": [
                     {"role": "system", "content": prompt},
-                    {"role": "user", "content": chunk},
+                    {"role": "user", "content": model_text},
                 ],
                 "response_format": {"type": "json_object"},
             }
@@ -189,7 +278,9 @@ class CompatibleExtractor:
                 try:
                     payload = json.loads(response.json()["choices"][0]["message"]["content"])
                     result = parse_result(
-                        payload, document_id, chunk, self.model, self.prompt_version
+                        payload, document_id, chunk, self.model, self.prompt_version,
+                        paragraphs=paragraphs, source_segments=local_segments,
+                        all_segments=all_segments,
                     )
                     break
                 except (KeyError, IndexError, TypeError, ValueError, ValidationError) as exc:
@@ -224,6 +315,8 @@ class CompatibleExtractor:
                     ref.claim_index += len(claims)
             claims.extend(result.claims)
             drafts.extend(result.case_drafts)
+        if not selected_any:
+            errors.append({"segment_index": 0, "message": "清洗后无可抽取正文，请检查分段或选择要纳入的评论。"})
         return assign_draft_ids(
             ExtractionResult(
                 document_id=document_id,

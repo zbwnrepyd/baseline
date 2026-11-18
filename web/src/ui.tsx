@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
-import { entityName, originalMention, statusLabel } from './view-model.mjs'
+import { entityName, originalMention, statusLabel, eventStatusLabel } from './view-model.mjs'
 import type { Claim, EntityRef } from './types'
 import { evidenceRange } from './reader/reader-helpers.mjs'
 
@@ -17,6 +17,17 @@ export const message = (error: unknown) => (error instanceof Error ? error.messa
 
 export function Badge({ value }: { value: string }) {
   return <span className={`badge ${value}`}>{label(value)}</span>
+}
+
+export function ClaimTags({ claim }: { claim: Pick<Claim, 'modality'> & { event_status?: string | null } }) {
+  const notes: Record<string, string> = {
+    actual: '原文记录已发生。', planned: '原文记录为计划。',
+    negated: '原文否认或记录未实施的行动。', uncertain: '已标记为无法确定是否发生。',
+  }
+  return <span className="claim-tags">
+    <Badge value={claim.modality} />
+    <span className={`badge event-${claim.event_status || 'unmarked'}`} title={notes[claim.event_status || ''] || '尚未标注事件状态。'}>{eventStatusLabel(claim.event_status)}</span>
+  </span>
 }
 
 export function Empty({ children }: { children: ReactNode }) {

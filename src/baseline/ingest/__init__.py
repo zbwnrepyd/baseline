@@ -10,6 +10,7 @@ import trafilatura
 
 from baseline.domain.models import ClaimDTO, DocumentDTO, ExtractionResult
 from baseline.domain.ports import Repository
+from baseline.ingest.cleaning import CLEANING_VERSION, segment_text
 
 
 def _make_document(title: str, text: str, source_url: str | None = None) -> DocumentDTO:
@@ -23,6 +24,8 @@ def _make_document(title: str, text: str, source_url: str | None = None) -> Docu
         content_hash=hashlib.sha256(normalized.encode("utf-8")).hexdigest(),
         source_url=source_url,
         source_kind="url" if source_url else "text",
+        source_segments=segment_text(normalized),
+        cleaning_version=CLEANING_VERSION,
     )
 
 

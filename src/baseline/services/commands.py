@@ -141,24 +141,37 @@ class CommandService:
 
             build_for_document(self.repository, feedback.target_id)
 
-    def process(self, document_id: str, mode: str) -> dict:
+    def process(self, document_id: str, mode: str, *, include_comment_starts: list[int] | None = None) -> dict:
         from baseline.cases import build_for_document
         from baseline.extract import FixtureExtractor, extract_document
         from baseline.extract.provider import CompatibleExtractor
         from baseline.resolve import resolve_document
         from baseline.review import replay_upstream_feedback
 
+        document = self.repository.get_document(document_id)
+        if document is None:
+            raise LookupError(f"document not found: {document_id}")
         if mode == "fixture":
             from baseline.services.demo import demo_records
 
             extractor = FixtureExtractor({record.text: record.fixture for record in demo_records()})
         elif mode == "live":
+            from baseline.ingest.cleaning import CLEANING_VERSION, segment_text
+
             base_url, model, api_key = live_configuration()
-            extractor = CompatibleExtractor(base_url=base_url, model=model, api_key=api_key)
+            document.source_segments = segment_text(document.normalized_text)
+            document.cleaning_version = CLEANING_VERSION
+            selected = set(include_comment_starts or [])
+            available = {s.start for s in document.source_segments if s.kind == "comment" and s.speaker}
+            if selected - available:
+                raise ValueError("selected comments must identify attributed comment segments")
+            self.repository.update_document(document)
+            extractor = CompatibleExtractor(base_url=base_url, model=model, api_key=api_key,
+                                            source_segments=document.source_segments,
+                                            include_comment_starts=include_comment_starts,
+                                            prompt_version="v5")
         else:
             raise ValueError("mode must be fixture or live")
-        if self.repository.get_document(document_id) is None:
-            raise LookupError(f"document not found: {document_id}")
         self.invalidate_patterns()
         result = extract_document(self.repository, document_id, extractor)
         document = self.repository.get_document(document_id)
@@ -201,7 +214,7 @@ class CommandService:
             )
         else:
             raise ValueError("mode must be fixture or live")
-        return discover(self.repository, embedder, reviewer)
+        return discover(self.repository, embedder, reviewer, mode=mode)
 
     def demo(self) -> dict:
         from baseline.services.demo import demo_records

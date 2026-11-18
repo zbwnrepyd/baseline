@@ -7,11 +7,15 @@ from baseline.domain.models import (
     CaseSummaryDTO,
     ClaimDTO,
     ClaimSummaryDTO,
+    DiscoveryRunDTO,
+    DiscoveryRunSummaryDTO,
+    DocumentDayPageDTO,
     DocumentDTO,
     DocumentProcessingDTO,
     DocumentSummaryDTO,
     EntityAliasDTO,
     EntityDTO,
+    EntityOptionDTO,
     ExtractionResult,
     FeedbackDTO,
     OriginGroupDTO,
@@ -38,8 +42,18 @@ class Repository(Protocol):
         self, kind: str, query: str, limit: int, offset: int, *,
         status: str | None = None, document_id: str | None = None,
         claim_id: str | None = None, case_id: str | None = None,
+        entity_id: str | None = None, event_status: str | None = None,
+        review_state: str | None = None, source_kind: str | None = None,
+        collection_day: str | None = None,
     ) -> BrowsePage[DocumentSummaryDTO | ClaimSummaryDTO | CaseSummaryDTO | PatternSummaryDTO]: ...
+    def browse_document_days(
+        self, query: str, limit: int, offset: int, *,
+        status: str | None = None, source_kind: str | None = None,
+    ) -> DocumentDayPageDTO: ...
     def browse_origin_groups(self, query: str, limit: int, offset: int) -> BrowsePage[OriginGroupDTO]: ...
+    def browse_entities(
+        self, query: str, limit: int, offset: int, *, entity_id: str | None = None
+    ) -> BrowsePage[EntityOptionDTO]: ...
     def save_extraction(self, result: ExtractionResult) -> list[str]: ...
     def list_claims(self, document_id: str | None = None) -> list[ClaimDTO]: ...
     def get_claim(self, claim_id: str) -> ClaimDTO | None: ...
@@ -58,8 +72,13 @@ class Repository(Protocol):
     def save_pattern(self, pattern: PatternDTO) -> None: ...
     def discovery_revision(self) -> int: ...
     def save_patterns(
-        self, patterns: Sequence[PatternDTO], *, expected_revision: int | None = None
+        self, patterns: Sequence[PatternDTO], *, expected_revision: int | None = None,
+        completed_run: DiscoveryRunDTO | None = None,
     ) -> None: ...
+    def latest_discovery_run(self, mode: str) -> DiscoveryRunDTO | None: ...
+    def browse_discovery_runs(
+        self, mode: str, limit: int, offset: int
+    ) -> BrowsePage[DiscoveryRunSummaryDTO]: ...
     def get_pattern(self, pattern_id: str) -> PatternDTO | None: ...
     def list_patterns(self) -> list[PatternDTO]: ...
     def apply_case_feedback(self, feedback: FeedbackDTO) -> None: ...

@@ -29,7 +29,7 @@
 - 契约先行：业务模块应只依赖 `domain/` 的 DTO 和 Protocol，彼此不直接 import；共享接口由主 Agent 管理。`tests/unit/test_module_boundaries.py` 静态检查主要模块依赖。
 - 逐层可回溯：`tests/integration/test_api.py` 验证演示的案例到原文证据；`tests/unit/test_mcp_server.py` 验证 MCP 读取。它们不证明任意数据均已验证。
 - 重跑稳定：重复运行不改 ID，重抽不丢人工反馈。`tests/unit/test_review.py`、`tests/unit/test_review_cases.py` 和 `tests/unit/test_discovery.py` 覆盖部分场景；其余限制见 README。
-- 模型可替换：fixture 与 live 走同一条代码路径，换模型只改配置。当前共用抽取编排，但 live 配置来自进程环境变量，`.env` 不会自动加载；真实模型的验证范围见 `README.md`。
+- 模型可替换：fixture 与 live 共用抽取编排；抽取/复核型号由进程环境变量配置，`.env` 不会自动加载。嵌入提供者可通过接口注入，但 CLI/Web 尚无型号配置项；真实模型验证范围见 `README.md`。
 - 单一业务服务：HTTP API、CLI、MCP 应只调用 `services/`；Web 前端只调用 HTTP API。CLI 的初始化和待处理文档查询、HTTP 的案例草稿查询目前仍直接使用 Repository，尚未完全满足该目标。不要为了增加组件而增加复杂度。
 
 ## 工程风格

@@ -21,3 +21,8 @@ export function detailLocationFromSearch(search: string): { page: Page; routes: 
 export function detailLocationSearch(page: Page, routes: DetailRoute[]): string
 export function isFixtureDocument(doc: { source_kind: string; extraction_mode?: string | null }): boolean
 export function extractionModeLabel(doc: { source_kind: string; extraction_mode?: string | null }): string
+
+export function claimSentence(claim: Pick<import('./types').Claim, 'subject' | 'predicate' | 'object' | 'modality' | 'event_time'> & { event_status?: string | null }): string
+export function caseSentence(item: Pick<Case, 'subject_name' | 'action' | 'target'>): string
+export function claimParagraphs(claim: Pick<import('./types').Claim, 'qualifiers' | 'causal_relation'>): string[]
+export function caseParagraphs(item: Pick<Case, 'context' | 'problem' | 'mechanism_text' | 'outcome_summary'>): string[]

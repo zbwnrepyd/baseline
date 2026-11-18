@@ -1,10 +1,11 @@
 import os
+from datetime import date
 from typing import Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from baseline.domain.models import (
     BrowsePage,
@@ -12,16 +13,19 @@ from baseline.domain.models import (
     CaseSummaryDTO,
     ClaimDTO,
     ClaimSummaryDTO,
+    DiscoveryRunSummaryDTO,
+    DocumentDayPageDTO,
     DocumentDTO,
     DocumentProcessingDTO,
     DocumentSummaryDTO,
+    EntityOptionDTO,
     FeedbackDTO,
     OriginGroupDTO,
     PatternDTO,
     PatternSummaryDTO,
     StoredCaseDraft,
 )
-from baseline.domain.ports import Repository
+from baseline.domain.ports import Embedder, Repository
 from baseline.services.commands import CommandService
 from baseline.services.query import QueryService
 from baseline.store.sqlite import SQLiteRepository
@@ -37,6 +41,7 @@ class DocumentImport(BaseModel):
 class ProcessRequest(BaseModel):
     document_id: str
     mode: Literal["fixture", "live"]
+    include_comment_starts: list[int] = Field(default_factory=list)
 
 
 class DiscoverRequest(BaseModel):
@@ -47,11 +52,11 @@ class EvidenceBatchRequest(BaseModel):
     claim_ids: list[str]
 
 
-def create_app(repository: Repository | None = None) -> FastAPI:
+def create_app(repository: Repository | None = None, *, embedder: Embedder | None = None) -> FastAPI:
     repo = repository or SQLiteRepository(
         os.environ.get("BASELINE_DB_PATH", "data/baseline.sqlite3")
     )
-    service = QueryService(repo)
+    service = QueryService(repo, embedder=embedder)
     commands = CommandService(repo)
     app = FastAPI(title="Baseline API", version="0.1.0")
     app.add_middleware(
@@ -70,16 +75,50 @@ def create_app(repository: Repository | None = None) -> FastAPI:
     ])
     def browse_library(
         kind: Literal["documents", "claims", "cases", "patterns"], query: str = "",
-        limit: int = Query(default=20, ge=1, le=100), offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=20, ge=1, le=100), offset: int = Query(default=0, ge=0, le=9223372036854775807),
         status: str | None = None, document_id: str | None = None,
         claim_id: str | None = None, case_id: str | None = None,
+        entity_id: str | None = None,
+        event_status: Literal["actual", "planned", "negated", "uncertain", "unmarked"] | None = None,
+        review_state: Literal["auto", "needs_review"] | None = None, source_kind: str | None = None,
+        collection_day: date | None = None,
+        search_mode: Literal["keyword", "related"] = "keyword",
     ):
-        filters = {"status": status, "document_id": document_id, "claim_id": claim_id, "case_id": case_id}
-        allowed = {"documents": {"status"}, "claims": {"document_id"},
-                   "cases": {"document_id", "claim_id"}, "patterns": {"status", "case_id"}}
+        filters = {"status": status, "document_id": document_id, "claim_id": claim_id, "case_id": case_id,
+                   "entity_id": entity_id, "event_status": event_status,
+                   "review_state": review_state, "source_kind": source_kind,
+                   "collection_day": collection_day.isoformat() if collection_day else None}
+        allowed = {"documents": {"status", "source_kind", "collection_day"},
+                   "claims": {"document_id", "entity_id", "event_status", "review_state"},
+                   "cases": {"document_id", "claim_id", "entity_id", "review_state"},
+                   "patterns": {"status", "case_id", "entity_id"}}
         if any(value is not None and key not in allowed[kind] for key, value in filters.items()):
             raise HTTPException(status_code=400, detail="filter is not supported for this list")
-        return service.browse_library(kind, query, limit, offset, **filters)
+        if search_mode == "related" and kind not in {"claims", "cases"}:
+            raise HTTPException(status_code=400, detail="related search is only available for Claim and Case")
+        return service.browse_library(kind, query, limit, offset, search_mode=search_mode, **filters)
+
+    @app.get("/api/document-days", response_model=DocumentDayPageDTO)
+    def browse_document_days(
+        query: str = "", limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=9223372036854775807),
+        status: str | None = None, source_kind: str | None = None,
+    ):
+        return service.browse_document_days(query, limit, offset, status=status, source_kind=source_kind)
+
+    @app.get("/api/discovery-runs", response_model=BrowsePage[DiscoveryRunSummaryDTO])
+    def browse_discovery_runs(
+        mode: Literal["fixture", "live"] = "live", limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=9223372036854775807),
+    ):
+        return service.browse_discovery_runs(mode, limit, offset)
+
+    @app.get("/api/entities", response_model=BrowsePage[EntityOptionDTO])
+    def browse_entities(
+        query: str = "", limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=9223372036854775807), entity_id: str | None = None,
+    ):
+        return service.browse_entities(query, limit, offset, entity_id=entity_id)
 
     @app.get("/api/origin-groups", response_model=BrowsePage[OriginGroupDTO])
     def browse_origin_groups(
@@ -179,7 +218,8 @@ def create_app(repository: Repository | None = None) -> FastAPI:
     @app.post("/api/process")
     def process(body: ProcessRequest) -> dict:
         try:
-            result = commands.process(body.document_id, body.mode)
+            result = commands.process(body.document_id, body.mode,
+                                      include_comment_starts=body.include_comment_starts)
             if result["errors"]:
                 raise HTTPException(status_code=422, detail=result)
             return result

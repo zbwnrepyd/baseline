@@ -117,3 +117,64 @@ export function detailLocationSearch(page, routes) {
   }
   return `?${params.toString()}`
 }
+
+function phrase(text) {
+  return text?.trim().replace(/[。.!！?？]+$/u, '') ?? ''
+}
+
+function sentence(text) {
+  return text ? /[。.!！?？]$/u.test(text) ? text : `${text}。` : ''
+}
+
+function joinPhrase(left, right) {
+  return `${left}${/[a-z0-9]$/iu.test(left) && /^[a-z0-9]/iu.test(right) ? ' ' : ''}${right}`
+}
+
+function actionPhrase(subjects, action, target) {
+  let text = phrase(action)
+  for (const subject of subjects.filter(Boolean).sort((a, b) => b.length - a.length)) {
+    if (text.startsWith(subject) && !(/[a-z0-9]$/iu.test(subject) && /^[a-z0-9]/iu.test(text.slice(subject.length)))) {
+      text = text.slice(subject.length).trim()
+      break
+    }
+  }
+  const object = phrase(target)
+  if (object && !text.replace(/\s/gu, '').includes(object.replace(/\s/gu, ''))) text = joinPhrase(text, object)
+  return text
+}
+
+export function claimSentence(claim) {
+  const subject = entityName(claim.subject)
+  const subjects = [subject, claim.subject.text]
+  const action = actionPhrase(subjects, claim.predicate, entityName(claim.object))
+  let text = joinPhrase(subject, action)
+  if (claim.event_time) text = `${claim.event_time}，${text}`
+  return sentence(text)
+}
+
+export function caseSentence(item) {
+  const subject = item.subject_name?.trim() || '主体待确认'
+  const action = actionPhrase([subject], item.action, null)
+  const target = phrase(item.target)
+  return sentence(joinPhrase(subject, action)) + (target && !action.includes(target) ? sentence(`涉及${target}`) : '')
+}
+
+export function claimParagraphs(claim) {
+  const names = { unit: '单位', value: '数值', period: '期间', metric: '指标', scope: '口径', currency: '币种', condition: '条件', time: '时间' }
+  const qualifiers = Object.entries(claim.qualifiers ?? {})
+    .filter(([, value]) => value !== null && value !== undefined && value !== '')
+    .map(([key, value]) => `${names[key] ?? key}：${typeof value === 'object' ? JSON.stringify(value) : String(value)}`)
+  return [
+    qualifiers.length ? sentence(qualifiers.join('；')) : '',
+    claim.causal_relation === 'asserted' ? '来源声称存在因果关系。' :
+      claim.causal_relation === 'supported_by_comparison' ? '来源提供了对照证据。' : '',
+  ].filter(Boolean)
+}
+
+export function caseParagraphs(item) {
+  return [
+    [item.context && sentence(`资料记载，${phrase(item.context)}`), item.problem && sentence(phrase(item.problem))].filter(Boolean).join(''),
+    item.mechanism_text && sentence(`原文对可能机制的解释是：${phrase(item.mechanism_text)}`),
+    item.outcome_summary && sentence(`相关资料另外记录，${phrase(item.outcome_summary)}`),
+  ].filter(Boolean)
+}
