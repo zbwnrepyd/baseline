@@ -10,17 +10,25 @@ export function singleUrl(text) {
 }
 
 export function captureInput(draft) {
+  const details = {
+    ...(draft.title.trim() ? { title: draft.title.trim() } : {}),
+    ...(draft.sourceUrl.trim() ? { source_url: draft.sourceUrl.trim() } : {}),
+  }
+  if (draft.pdf) return {
+    kind: 'pdf', file: draft.pdf,
+    ...(draft.text.trim() ? { text: draft.text } : {}),
+    ...details,
+  }
   if (!draft.text.trim()) return null
   const url = singleUrl(draft.text)
   if (url && !draft.forceText) return { kind: 'url', url }
   return {
-    kind: 'text',
-    text: draft.text,
-    ...(draft.title.trim() ? { title: draft.title.trim() } : {}),
-    ...(draft.sourceUrl.trim() ? { source_url: draft.sourceUrl.trim() } : {}),
+    kind: 'text', text: draft.text, ...details,
+    ...(url && draft.forceText ? { resolveSources: false } : {}),
   }
 }
 
 export function sameDraft(a, b) {
-  return a.text === b.text && a.title === b.title && a.sourceUrl === b.sourceUrl && a.forceText === b.forceText
+  return a.text === b.text && a.title === b.title && a.sourceUrl === b.sourceUrl
+    && a.forceText === b.forceText && a.pdf === b.pdf
 }

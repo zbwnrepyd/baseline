@@ -7,7 +7,7 @@ import { parseLocation, locationSearch, updateLibraryLocation } from './navigati
 import type { Location } from './navigation.mjs'
 import { ApiError, api, browseDocuments, discoverPatterns, importDocument, processDocument } from './api'
 import { formatApiError } from './api-result.mjs'
-import type { CaptureInput, DetailRoute, Doc, DocumentSummary, ProcessResult, ProcessingAttempt, View, LibraryNavigation } from './types'
+import type { CaptureInput, CaptureItem, CaptureResult, DetailRoute, DocumentSummary, ProcessResult, ProcessingAttempt, View, LibraryNavigation } from './types'
 import { message } from './ui'
 import './style.css'
 
@@ -69,11 +69,24 @@ function App() {
   const navigateList = (patch: LibraryNavigation) =>
     applyLocation(updateLibraryLocation(location, patch), patch.filters === undefined)
 
-  async function runImport(input: CaptureInput, extract: boolean): Promise<Doc> {
-    const doc = await importDocument(input)
+  async function runImport(input: CaptureInput, extract: boolean): Promise<CaptureResult> {
+    const result = await importDocument(input)
     void refreshRecent()
-    if (extract && doc.status !== 'processed') void runProcess(doc.id).catch(() => {})
-    return doc
+    if (extract) {
+      if ('items' in result) void processImportedItems(result.items)
+      else if (result.status !== 'processed') void runProcess(result.id).catch(() => {})
+    }
+    return result
+  }
+
+  async function processImportedItems(items: CaptureItem[]) {
+    const documentIds = new Set<string>()
+    for (const item of items) {
+      if (item.document_id && item.status !== 'processed') documentIds.add(item.document_id)
+    }
+    for (const id of documentIds) {
+      await runProcess(id).catch(() => {})
+    }
   }
 
   function runProcess(documentId: string, includeCommentStarts: number[] = []): Promise<ProcessResult> {

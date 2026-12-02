@@ -1,5 +1,10 @@
+from collections import Counter
+from zoneinfo import ZoneInfo
+
 from baseline.domain.models import (
     BrowsePage,
+    CaseDayDTO,
+    CaseDayPageDTO,
     CaseDTO,
     ClaimDTO,
     DocumentDTO,
@@ -85,6 +90,28 @@ class QueryService:
 
     def browse_document_days(self, query: str, limit: int, offset: int, **filters):
         return self.repository.browse_document_days(query, limit, offset, **filters)
+
+    def browse_case_days(
+        self, query: str, limit: int, offset: int, *, oldest_first: bool, search_mode: str,
+    ) -> CaseDayPageDTO:
+        if not query.strip():
+            return self.repository.browse_case_days(limit, offset, oldest_first=oldest_first)
+
+        matches = self.browse_library("cases", query, 2147483647, 0, search_mode=search_mode)
+        shanghai = ZoneInfo("Asia/Shanghai")
+        counts = Counter(
+            item.added_at.astimezone(shanghai).date().isoformat() if item.added_at else None
+            for item in matches.items
+        )
+        dates = sorted((day for day in counts if day is not None), reverse=not oldest_first)
+        days = [CaseDayDTO(day=day, case_count=counts[day]) for day in dates]
+        if counts[None]:
+            days.append(CaseDayDTO(day=None, case_count=counts[None]))
+        return CaseDayPageDTO(
+            items=days[offset:offset + limit], case_total=matches.total,
+            total=len(days), limit=limit, offset=offset, has_more=offset + limit < len(days),
+            search_warning=matches.search_warning,
+        )
 
     def browse_discovery_runs(self, mode: str, limit: int, offset: int):
         return self.repository.browse_discovery_runs(mode, limit, offset)

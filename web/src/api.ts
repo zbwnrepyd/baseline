@@ -1,6 +1,6 @@
 import { formatApiError } from './api-result.mjs'
 import type {
-  EntityOption, BrowsePage, CaptureInput, Case, CaseSummary, Claim, ClaimSummary, Doc,
+  EntityOption, BrowsePage, CaptureInput, CaptureResult, Case, CaseDaysPage, CaseSummary, Claim, ClaimSummary, Doc,
   DocumentProcessing, DocumentSummary, DocumentDaysPage, DiscoveryRun, Evidence, OriginGroup, Pattern, PatternSummary, ProcessResult,
 } from './types'
 
@@ -33,13 +33,15 @@ function queryString(params: Record<string, QueryValue>): string {
 type BrowseParams = { query?: string; limit?: number; offset?: number }
 type DocumentsParams = BrowseParams & { status?: string; source_kind?: string; collection_day?: string }
 type ClaimsParams = BrowseParams & { document_id?: string; entity_id?: string; event_status?: string; review_state?: string; search_mode?: 'keyword' | 'related' }
-type CasesParams = BrowseParams & { document_id?: string; claim_id?: string; entity_id?: string; review_state?: string; search_mode?: 'keyword' | 'related' }
+type CasesParams = BrowseParams & { document_id?: string; claim_id?: string; entity_id?: string; added_day?: string; search_mode?: 'keyword' | 'related' }
 type PatternsParams = BrowseParams & { status?: string; case_id?: string; entity_id?: string }
 
 export const browseDocuments = (params: DocumentsParams = {}) =>
   api<BrowsePage<DocumentSummary>>(`/library/documents${queryString(params)}`)
 export const browseDocumentDays = (params: Omit<DocumentsParams, 'collection_day'> = {}) =>
   api<DocumentDaysPage>(`/document-days${queryString(params)}`)
+export const browseCaseDays = (params: BrowseParams & { sort?: 'newest' | 'oldest'; search_mode?: 'keyword' | 'related' } = {}) =>
+  api<CaseDaysPage>(`/case-days${queryString(params)}`)
 export const browseDiscoveryRuns = (params: { mode?: 'live'; limit?: number; offset?: number } = {}) =>
   api<BrowsePage<DiscoveryRun>>(`/discovery-runs${queryString(params)}`)
 export const browseClaims = (params: ClaimsParams = {}) =>
@@ -62,11 +64,24 @@ export const getEvidence = (id: string) => api<Evidence>(`/evidence/${encodeURIC
 export const listClaims = (documentId?: string) =>
   api<Claim[]>(`/claims${documentId ? `?document_id=${encodeURIComponent(documentId)}` : ''}`)
 
-export function importDocument(input: CaptureInput): Promise<Doc> {
-  const body = input.kind === 'url'
-    ? { url: input.url }
-    : { text: input.text, ...(input.title ? { title: input.title } : {}), ...(input.source_url ? { source_url: input.source_url } : {}) }
-  return post<Doc>('/documents', body)
+function pdfBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).split(',', 2)[1])
+    reader.onerror = () => reject(new Error('无法读取 PDF 文件。'))
+    reader.readAsDataURL(file)
+  })
+}
+
+export async function importDocument(input: CaptureInput): Promise<CaptureResult> {
+  if (input.kind === 'url') return post<CaptureResult>('/documents', { url: input.url })
+  return post<CaptureResult>('/documents', {
+    text: input.text,
+    resolve_sources: input.kind !== 'text' || input.resolveSources !== false,
+    ...(input.kind === 'pdf' ? { pdf_base64: await pdfBase64(input.file) } : {}),
+    title: input.title || (input.kind === 'pdf' ? input.file.name : undefined),
+    source_url: input.source_url,
+  })
 }
 
 export const processDocument = (id: string, includeCommentStarts: number[] = []) =>

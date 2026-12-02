@@ -154,6 +154,7 @@ export type ClaimSummary = {
 export type CaseSummary = {
   id: string; primary_entity_id: string; subject_name: string; action: string; target: string | null
   outcome_summary: string | null; review_state: string; match_kind?: 'keyword' | 'similar' | null
+  added_at: string | null
   sources: { document_id: string; document_title: string; ingested_at: string; claim_id: string }[]
 }
 export type PatternSummary = {
@@ -163,6 +164,7 @@ export type PatternSummary = {
 }
 export type DocumentDaySummary = { day: string; document_count: number }
 export type DocumentDaysPage = BrowsePage<DocumentDaySummary> & { document_total: number }
+export type CaseDaysPage = BrowsePage<{ day: string | null; case_count: number }> & { case_total: number }
 export type DiscoveryChange = {
   kind: 'new' | 'updated' | 'retired'; pattern: PatternSummary; previous_status: string | null
   members: { case_id: string; subject_name: string }[]
@@ -175,8 +177,19 @@ export type DiscoveryRun = {
   changes: DiscoveryChange[]
 }
 export type CaptureInput =
-  | { kind: 'text'; text: string; title?: string; source_url?: string }
+  | { kind: 'text'; text: string; title?: string; source_url?: string; resolveSources?: false }
   | { kind: 'url'; url: string }
+  | { kind: 'pdf'; file: File; text?: string; title?: string; source_url?: string }
+export type CaptureItem = {
+  title: string
+  document_id: string | null
+  status: 'pending' | 'processed' | 'failed' | null
+  source_url: string | null
+  error: string | null
+  quote?: string | null
+  relation?: 'support' | 'conflict' | 'context' | null
+}
+export type CaptureResult = Doc | { items: CaptureItem[] }
 export type ProcessingAttempt = {
   state: 'running' | 'succeeded' | 'failed'; error?: string; report?: DocumentProcessing
 }
@@ -185,7 +198,7 @@ export type OriginGroup = { id: string; title: string }
 export type CapturePageProps = {
   recent: DocumentSummary[]
   attempts: Record<string, ProcessingAttempt>
-  onImport: (input: CaptureInput, extract: boolean) => Promise<Doc>
+  onImport: (input: CaptureInput, extract: boolean) => Promise<CaptureResult>
   onOpenDocument: (id: string) => void
   onRetry: (id: string) => void
 }
@@ -193,7 +206,8 @@ export type CapturePageProps = {
 export type EntityOption = { id: string; name: string; kind: string }
 export type LibraryFilters = {
   status?: string; source_kind?: string; document_id?: string; entity_id?: string
-  event_status?: string; review_state?: string; collection_day?: string; document_page?: string
+  collection_day?: string; document_page?: string; added_day?: string
+  case_page?: string; case_sort?: 'oldest' | 'newest'
   search_mode?: 'keyword' | 'related'; pattern_view?: 'recent' | 'library'; discovery_run?: string
 }
 export type LibraryNavigation = { query?: string; page?: number; filters?: LibraryFilters }

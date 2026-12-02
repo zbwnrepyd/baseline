@@ -121,16 +121,7 @@ test('模式默认列表隐藏历史记录，保留待重算候选供重新发�
   assert.deepEqual(currentPatterns(items), items.slice(0, 4))
 })
 
-test('事件状态独立于陈述方式，计划及否定不会显示为已发生', async () => {
-  const { eventStatusLabel } = await import('../src/view-model.mjs')
-  assert.equal(eventStatusLabel('actual'), '已发生')
-  assert.equal(eventStatusLabel('planned'), '计划中')
-  assert.equal(eventStatusLabel('negated'), '未发生')
-  assert.equal(eventStatusLabel('uncertain'), '状态不明')
-  assert.equal(eventStatusLabel(null), '事件状态未标注')
-})
-
-test('成句仅显示陈述与时间，状态和来源模态不插入正文', async () => {
+test('成句保留原谓词和时间，语境单独呈现', async () => {
   const { claimSentence } = await import('../src/view-model.mjs')
   const claim = { subject: { text: '它', resolved_name: '京东' }, predicate: '发布', object: { text: '东东' }, event_status: 'actual', modality: 'reported', event_time: '2026年' }
   assert.equal(claimSentence(claim), '2026年，京东发布东东。')
@@ -143,7 +134,7 @@ test('成句仅显示陈述与时间，状态和来源模态不插入正文', as
   assert.equal(claimSentence({ ...claim, event_time: null, event_status: null }), '京东发布东东。')
 })
 
-test('成句不重复主体对象，状态交给标签显示且不改写原文引句', async () => {
+test('成句保留谓词中的计划措辞，避免重复主体对象并保留原文引句', async () => {
   const { claimSentence, caseSentence } = await import('../src/view-model.mjs')
   const quote = '它计划发布\n东东。'
   const claim = { subject: { text: '它', resolved_name: '京东' }, predicate: '它计划发布东东', object: { text: '东东' }, event_status: 'planned', modality: 'reported', evidence: { quote } }
@@ -169,14 +160,14 @@ test('已有尚未或正在计划的谓词保持原样，英文名称不误删�
   assert.equal(caseSentence({ subject_name: 'Meta', action: 'Metaverse 项目上线', target: null }), 'Meta Metaverse 项目上线。')
 })
 
-test('计划状态交给标签显示，原陈述动词和宾语保持原样', async () => {
+test('计划陈述的动词和宾语保持原样', async () => {
   const { claimSentence } = await import('../src/view-model.mjs')
   const claim = { subject: { text: '甲公司' }, predicate: '表示将考虑', object: { text: '收购乙公司' }, modality: 'reported', event_status: 'planned' }
   assert.equal(claimSentence(claim), '甲公司表示将考虑收购乙公司。')
   assert.equal(claimSentence({ ...claim, predicate: '推出', object: { text: '将军助手' } }), '甲公司推出将军助手。')
 })
 
-test('否定状态交给标签显示，不否定宣布行为且保留宾语原样', async () => {
+test('保留宣布内容里的否定范围和宾语', async () => {
   const { claimSentence } = await import('../src/view-model.mjs')
   const claim = { subject: { text: '甲公司' }, predicate: '宣布不会收购', object: { text: '乙公司' }, modality: 'reported', event_status: 'negated' }
   assert.equal(claimSentence(claim), '甲公司宣布不会收购乙公司。')

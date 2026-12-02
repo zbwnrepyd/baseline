@@ -3,17 +3,16 @@
 import csv
 import hashlib
 import io
-from urllib.parse import urlparse
-
-import httpx
-import trafilatura
 
 from baseline.domain.models import ClaimDTO, DocumentDTO, ExtractionResult
 from baseline.domain.ports import Repository
 from baseline.ingest.cleaning import CLEANING_VERSION, segment_text
+from baseline.ingest.sources import SourceArticle, fetch_article
 
 
-def _make_document(title: str, text: str, source_url: str | None = None) -> DocumentDTO:
+def _make_document(
+    title: str, text: str, source_url: str | None = None, published_at: str | None = None,
+) -> DocumentDTO:
     if not title.strip() or not text.strip():
         raise ValueError("title and text are required")
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -24,6 +23,7 @@ def _make_document(title: str, text: str, source_url: str | None = None) -> Docu
         content_hash=hashlib.sha256(normalized.encode("utf-8")).hexdigest(),
         source_url=source_url,
         source_kind="url" if source_url else "text",
+        published_at=published_at,
         source_segments=segment_text(normalized),
         cleaning_version=CLEANING_VERSION,
     )
@@ -36,17 +36,13 @@ def import_text(
 
 
 def import_url(repo: Repository, url: str) -> DocumentDTO:
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError("a valid HTTP(S) URL is required")
-    response = httpx.get(url, follow_redirects=True, timeout=30)
-    response.raise_for_status()
-    metadata = trafilatura.extract_metadata(response.text)
-    text = trafilatura.extract(response.text, include_comments=False, include_tables=True)
-    if not text or not text.strip():
-        raise ValueError("could not extract article text from URL")
-    title = metadata.title if metadata and metadata.title else url
-    return import_text(repo, title, text, url)
+    return import_article(repo, fetch_article(url))
+
+
+def import_article(repo: Repository, article: SourceArticle) -> DocumentDTO:
+    return repo.save_document(
+        _make_document(article.title, article.text, article.source_url, article.published_at)
+    )
 
 
 def import_csv(repo: Repository, title: str, text: str, mapping: dict[str, str]) -> DocumentDTO:

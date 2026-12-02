@@ -6,7 +6,14 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, TypeAdapter
 
-from baseline.domain.models import CaseDTO, ClaimDTO, DocumentDTO, DocumentProcessingDTO, PatternDTO
+from baseline.domain.models import (
+    CaseDTO,
+    ClaimDTO,
+    DocumentDTO,
+    DocumentProcessingDTO,
+    PatternDTO,
+    SourceImportItem,
+)
 from baseline.domain.ports import QueryService
 from baseline.services.commands import CommandService
 
@@ -91,15 +98,21 @@ class ProcessingResult(DocumentProcessingDTO):
     patterns_need_recompute: bool | None = None
 
 
+class SourceProcessingItem(SourceImportItem):
+    processing: ProcessingResult | None = None
+    ui_path: str | None = None
+
+
 class ImportResult(BaseModel):
     mode: Literal["fixture", "live"]
-    document_id: str
-    document: DocumentDTO
-    processing: ProcessingResult
-    case_ids: list[str]
+    document_id: str | None = None
+    document: DocumentDTO | None = None
+    processing: ProcessingResult | None = None
+    case_ids: list[str] = Field(default_factory=list)
     errors: list[ProcessingError]
     error: str | None = None
-    ui_path: str
+    ui_path: str | None = None
+    items: list[SourceProcessingItem] | None = None
 
 
 class DiscoveryResult(BaseModel):
@@ -220,6 +233,34 @@ def create_server(service: QueryService, commands: CommandService | None = None)
         )
 
     if commands is not None:
+        def process_imported(
+            document: DocumentDTO, mode: Literal["fixture", "live"], *,
+            reuse_processed: bool = False,
+        ) -> ImportResult:
+            error = None
+            if reuse_processed and document.status == "processed":
+                processing = service.get_document_processing(document.id).model_dump()
+                processing["mode"] = document.extraction_mode
+                errors = []
+            else:
+                try:
+                    processing = commands.process(document.id, mode)
+                    errors = processing["errors"]
+                except Exception as exc:  # noqa: BLE001 - keep the document available to retry
+                    processing = service.get_document_processing(document.id).model_dump()
+                    error = str(exc)
+                    errors = [{"message": error}]
+            return ImportResult(
+                mode=mode,
+                document_id=document.id,
+                document=service.get_document(document.id),
+                processing=ProcessingResult.model_validate(processing),
+                case_ids=processing["case_ids"],
+                errors=[ProcessingError.model_validate(item) for item in errors],
+                error=error,
+                ui_path=f"/?view=documents&document={quote(document.id, safe='')}",
+            )
+
         @server.tool()
         def import_and_process_document(
             mode: Literal["fixture", "live"],
@@ -227,40 +268,58 @@ def create_server(service: QueryService, commands: CommandService | None = None)
             text: str | None = None,
             url: str | None = None,
             source_url: str | None = None,
+            resolve_sources: bool = False,
+            pdf_base64: str | None = None,
         ) -> ImportResult:
             """Import and process either title + text or a url, synchronously.
 
             source_url is an optional source link for the title + text form.
+            For brief, transcript or PDF material, use mode=live and resolve_sources=true.
+            PDF data may be supplied as pdf_base64, with optional text notes.
+            items reports original sources, verified quotes, processing, and any unresolved leads.
             Fixture handles demo text only. A nonempty errors list means processing failed
             or was partial; the document may already be imported even when isError is false.
             Check errors before treating processing as successful.
 
             Existing patterns may need recomputation; call discover_patterns explicitly.
             """
+            if resolve_sources and mode != "live":
+                raise ToolError("resolve_sources requires live mode")
             try:
-                document = commands.import_document(title=title, text=text, url=url, source_url=source_url)
+                result = commands.import_material(
+                    title=title, text=text, url=url, source_url=source_url,
+                    resolve_sources=resolve_sources, pdf_base64=pdf_base64,
+                )
             except (ValueError, LookupError) as exc:
                 raise ToolError(str(exc)) from exc
-            error = None
-            try:
-                processing = commands.process(document.id, mode)
-                errors = processing["errors"]
-            except Exception as exc:  # noqa: BLE001 - preserve the imported document on failure
-                processing = service.get_document_processing(document.id).model_dump(mode="json")
-                error = str(exc)
-                errors = [{"message": error}]
-            result = {
-                "mode": mode,
-                "document_id": document.id,
-                "document": service.get_document(document.id).model_dump(mode="json"),
-                "processing": TypeAdapter(dict[str, Any]).dump_python(processing, mode="json"),
-                "case_ids": processing["case_ids"],
-                "errors": errors,
-                "ui_path": f"/?view=documents&document={quote(document.id, safe='')}",
-            }
-            if error is not None:
-                result["error"] = error
-            return result
+            if isinstance(result, DocumentDTO):
+                return process_imported(result, mode)
+
+            items = []
+            errors = []
+            processed_by_id: dict[str, ImportResult] = {}
+            for item in result.items:
+                if item.document_id is None:
+                    items.append(SourceProcessingItem(**item.model_dump()))
+                    if item.error:
+                        errors.append(ProcessingError(message=f"{item.title}: {item.error}"))
+                    continue
+                processed = processed_by_id.get(item.document_id)
+                if processed is None:
+                    document = service.get_document(item.document_id)
+                    processed = process_imported(document, mode, reuse_processed=True)
+                    processed_by_id[item.document_id] = processed
+                errors.extend(ProcessingError(
+                    message=f"{item.title}: {entry.message}", segment_index=entry.segment_index,
+                ) for entry in processed.errors)
+                items.append(SourceProcessingItem(
+                    title=item.title, document_id=item.document_id, source_url=item.source_url,
+                    status=processed.document.status if processed.document else item.status,
+                    error=next((entry.message for entry in processed.errors), None),
+                    processing=processed.processing, ui_path=processed.ui_path,
+                    quote=item.quote, relation=item.relation,
+                ))
+            return ImportResult(mode=mode, errors=errors, items=items)
 
         @server.tool()
         def discover_patterns(mode: Literal["fixture", "live"]) -> DiscoveryResult:

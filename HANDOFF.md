@@ -8,7 +8,7 @@
 你是 Baseline 项目的 Agent <A/B/C/D>，负责 <模块名>。
 
 工作区：<worktree 路径>，分支 codex/<任务名>，基于派发时确认的当前分支或指定契约提交。
-先读 AGENTS.md，再读 CONTRACTS.md 中与你相关的部分，以及 PARALLEL_PLAN.md 里你的那一节。
+先读 AGENTS.md，再查 ARCHITECTURE.md 和 CONTRACTS.md 中与你相关的部分。
 
 目标：<一两句话，说明做完后系统多了什么能力>
 
@@ -56,6 +56,9 @@ git diff --name-only "$baseline_task_base"...codex/new
 git merge --no-ff --no-commit codex/new
 uv run pytest -q
 uv run ruff check .
+# Web 改动同时检查
+npm --prefix web test
+npm --prefix web run build
 # 门禁通过后按当前任务的提交授权集成；失败时先检查工作区，避免覆盖原有改动。
 
 ```
@@ -69,4 +72,4 @@ uv run ruff check .
 
 ## 5. 架构说明
 
-影响架构或运行方式时，按当前代码与验证结果更新已有 `ARCHITECTURE.md`；不要把未验证的目标写成现状。
+运行入口与已知限制更新到 `README.md`，实现边界更新到 `ARCHITECTURE.md`，接口变化更新到 `CONTRACTS.md`。交接报告记录当前提交或未提交状态、验证命令与未验收项。

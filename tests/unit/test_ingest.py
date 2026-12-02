@@ -25,7 +25,7 @@ def test_import_url_extracts_article(repo, monkeypatch):
         + "</p></article></body></html>"
     )
     monkeypatch.setattr(
-        "baseline.ingest.httpx.get",
+        "baseline.ingest.sources.httpx.get",
         lambda *a, **k: httpx.Response(200, text=html, request=httpx.Request("GET", a[0])),
     )
     doc = import_url(repo, "https://example.test/article")

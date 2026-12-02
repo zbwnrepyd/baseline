@@ -230,9 +230,4 @@ td .original { margin-top: 3px; }
   .nav-item.nav-capture { margin-left: 0; }
 }
 
-.claim-tags { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 11px; }
-.linked-list .claim-tags { margin: 6px 0 0; display: flex; }
-.badge.event-planned { background: #f4edda; color: #7b6531; }
-.badge.event-negated { background: #f2e5e1; color: #8c5746; }
-.badge.event-unmarked, .badge.event-uncertain { background: #e9edef; color: #65757b; }
-.badge.event-actual { background: #e3eee5; color: #386249; }
+.claim-context { margin-top: 4px; }

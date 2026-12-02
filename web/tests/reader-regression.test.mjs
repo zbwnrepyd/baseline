@@ -27,12 +27,13 @@ test('原文组件标出正确引句，歧义位置显示需核对', async () =>
   const { renderToStaticMarkup } = await import('react-dom/server')
   const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { middlewareMode: true }, appType: 'custom', optimizeDeps: { noDiscovery: true, include: [] } })
   try {
-    const { OriginalText, ClaimTags } = await server.ssrLoadModule('/src/ui.tsx')
-    const tags = renderToStaticMarkup(React.createElement(ClaimTags, {claim: {modality: 'reported', event_status: null}}))
-    assert.match(tags, /badge/)
-    assert.match(tags, /事件状态未标注/)
-    assert.match(tags, /尚未标注事件状态/)
-    assert.match(tags, /来源报道/)
+    const { OriginalText, ClaimContext } = await server.ssrLoadModule('/src/ui.tsx')
+    const renderClaim = claim => renderToStaticMarkup(React.createElement(ClaimContext, { claim }))
+    assert.equal(renderClaim({ modality: 'reported', event_status: null }), '')
+    assert.equal(renderClaim({ modality: 'observed', event_status: 'actual' }), '')
+    assert.match(renderClaim({ modality: 'forecast', event_status: 'planned' }), /来源的预测/)
+    assert.match(renderClaim({ modality: 'reported', event_status: 'planned' }), /原文说的是计划/)
+    assert.match(renderClaim({ modality: 'opinion', event_status: 'negated' }), /来源的观点。原文包含否定表述。/)
     const html = renderToStaticMarkup(React.createElement(OriginalText, { text: '😀甲行动乙行动', evidence: { quote: '行动', start: 5, end: 7 }, requested: true }))
     assert.match(html, /😀甲行动乙<mark>行动<\/mark>/)
     const ambiguous = renderToStaticMarkup(React.createElement(OriginalText, { text: '行动和行动', evidence: { quote: '行动' }, requested: true }))
@@ -51,7 +52,7 @@ test('案例详情和关联证据使用连续句子，原文引句保留', async
   const harness = await componentHarness('../src/reader/ReaderPage.tsx', 'ReaderPage', {
     ...model, shouldRefreshDocument, getCase: async () => item, getClaim: async () => claim,
     browsePatterns: async () => ({ items: [], total: 0 }), message: String,
-    Badge() {}, ClaimTags() {}, ClaimQualifiers() {}, Detail() {}, Empty() {}, Loading() {}, OriginalText() {}, label: x => x,
+    Badge() {}, ClaimContext() {}, Detail() {}, Empty() {}, Loading() {}, OriginalText() {}, label: x => x,
   })
   const props = { route: { kind: 'case', id: 'case' }, attempts: {} }
   harness.render(props)
@@ -72,11 +73,11 @@ test('陈述详情将限定写成段落，查看原文携带 Claim ID', async ()
   const { componentHarness, elements, byText, settle } = await import('./component-harness.mjs')
   const model = await import('../src/view-model.mjs')
   const calls = []
-  const claim = { id: 'c', document_id: 'doc', subject: { text: '京东' }, predicate: '发布', object: { text: '东东' }, event_time: null, event_status: 'planned', modality: 'reported', evidence: { quote: '原文\n不改写' }, qualifiers: { condition: '测试期间' }, causal_relation: 'none', review_state: 'auto' }
+  const claim = { id: 'c', document_id: 'doc', subject: { text: '京东' }, predicate: '发布', object: { text: '东东' }, event_time: null, event_status: 'planned', modality: 'reported', evidence: { quote: '原文\n不改写' }, qualifiers: { condition: '测试期间' }, causal_relation: 'none', review_state: 'needs_review' }
   const harness = await componentHarness('../src/reader/ReaderPage.tsx', 'ReaderPage', {
     ...model, shouldRefreshDocument, getClaim: async () => claim, getEvidence: async () => ({ title: '来源文章', context: '文章上下文' }),
     browseCases: async () => ({ items: [], total: 0 }), message: String,
-    Badge() {}, ClaimTags() {}, ClaimQualifiers() {}, Detail() {}, Empty() {}, Loading() {}, OriginalText() {}, label: x => x,
+    Badge() {}, ClaimContext() {}, Detail() {}, Empty() {}, Loading() {}, OriginalText() {}, label: x => x,
   })
   const props = { route: { kind: 'claim', id: 'c' }, attempts: {}, onOpen: (...args) => calls.push(args) }
   harness.render(props)
@@ -84,6 +85,8 @@ test('陈述详情将限定写成段落，查看原文携带 Claim ID', async ()
   const tree = harness.render(props)
   assert.equal(elements(tree, node => node.type === 'h2')[0].props.children, '京东发布东东。')
   assert.ok(elements(tree, node => node.props?.claim === claim).length)
+  assert.ok(byText(tree, '主体待确认。'))
+  assert.equal(elements(tree, node => node.type?.name === 'Badge').length, 0)
   assert.ok(byText(tree, '条件：测试期间。'))
   assert.ok(byText(tree, claim.evidence.quote))
   elements(tree, node => node.type === 'button' && Array.isArray(node.props.children) && node.props.children[0] === '查看原文 · ')[0].props.onClick()
@@ -100,7 +103,7 @@ test('清洗预览保留原文坐标，只有选中的已归属评论参与处�
   const harness = await componentHarness('../src/reader/ReaderPage.tsx', 'ReaderPage', {
     ...model, shouldRefreshDocument, getDocument: async () => doc, getDocumentProcessing: async () => ({claim_count: 0, case_count: 0, case_draft_count: 0, unbuilt_cases: []}),
     listClaims: async () => [], browseCases: async () => ({items: [], total: 0}), browseOriginGroups: async () => ({items: []}), message: String,
-    Badge() {}, ClaimTags() {}, Detail() {}, Empty() {}, Loading() {}, OriginalText() {}, label: x => x,
+    Badge() {}, ClaimContext() {}, Detail() {}, Empty() {}, Loading() {}, OriginalText() {}, label: x => x,
   })
   const props = { route: {kind: 'document', id: 'doc'}, attempts: {}, onProcess: async (...args) => { calls.push(args); return {} } }
   harness.render(props); await settle()

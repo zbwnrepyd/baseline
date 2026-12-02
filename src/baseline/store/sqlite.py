@@ -7,6 +7,8 @@ from pathlib import Path
 
 from baseline.domain.models import (
     BrowsePage,
+    CaseDayDTO,
+    CaseDayPageDTO,
     CaseDTO,
     CaseSourceDTO,
     CaseSummaryDTO,
@@ -32,7 +34,12 @@ from baseline.domain.models import (
     StoredCaseDraft,
     StoredClaimRef,
     new_id,
+    utc_now,
 )
+
+# Case timestamps are recorded in UTC. Omit fractions before SQLite's date conversion.
+_CASE_ADDED_DAY = "date(substr(t.added_at, 1, 19), '+8 hours')"
+_ACTIVE_CASE = "COALESCE(json_extract(t.payload, '$.status'), 'active') = 'active'"
 
 
 class SQLiteRepository:
@@ -82,7 +89,8 @@ class SQLiteRepository:
                 );
                 CREATE INDEX IF NOT EXISTS drafts_document ON case_drafts(document_id, active);
                 CREATE TABLE IF NOT EXISTS cases (
-                    id TEXT PRIMARY KEY, primary_entity_id TEXT NOT NULL, payload TEXT NOT NULL
+                    id TEXT PRIMARY KEY, primary_entity_id TEXT NOT NULL, payload TEXT NOT NULL,
+                    added_at TEXT
                 );
                 CREATE TABLE IF NOT EXISTS case_claims (
                     case_id TEXT NOT NULL REFERENCES cases(id),
@@ -126,6 +134,9 @@ class SQLiteRepository:
                 CREATE INDEX IF NOT EXISTS runs_completed ON discovery_runs(mode, completed_at DESC);
                 """
             )
+            db.execute("BEGIN IMMEDIATE")
+            if "added_at" not in {column["name"] for column in db.execute("PRAGMA table_info(cases)")}:
+                db.execute("ALTER TABLE cases ADD COLUMN added_at TEXT")
             for table in ("documents", "claims", "cases", "feedback", "patterns"):
                 for action in ("INSERT", "UPDATE", "DELETE"):
                     db.execute(
@@ -136,25 +147,51 @@ class SQLiteRepository:
 
     def save_document(self, document: DocumentDTO) -> DocumentDTO:
         with self._session() as db:
+            cursor = db.execute(
+                """INSERT INTO documents(id, content_hash, source_url, payload) VALUES (?, ?, ?, ?)
+                ON CONFLICT(content_hash) DO NOTHING""",
+                (document.id, document.content_hash, document.source_url, document.model_dump_json()),
+            )
+            if cursor.rowcount:
+                return document
             row = db.execute(
                 "SELECT payload FROM documents WHERE content_hash = ?", (document.content_hash,)
             ).fetchone()
-            if row:
-                return DocumentDTO.model_validate_json(row["payload"])
-            db.execute(
-                "INSERT INTO documents(id, content_hash, source_url, payload) VALUES (?, ?, ?, ?)",
-                (document.id, document.content_hash, document.source_url, document.model_dump_json()),
-            )
-        return document
+            saved = DocumentDTO.model_validate_json(row["payload"])
+            if saved.source_url is None and document.source_url:
+                saved = self._with_document_source(saved, document)
+                db.execute(
+                    "UPDATE documents SET source_url = ?, payload = ? WHERE id = ?",
+                    (saved.source_url, saved.model_dump_json(), saved.id),
+                )
+            return saved
 
     def update_document(self, document: DocumentDTO) -> None:
         with self._session() as db:
+            if document.source_url is None:
+                # Processing may have started before a duplicate import supplied the source.
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute(
+                    "SELECT payload FROM documents WHERE id = ? AND source_url IS NOT NULL",
+                    (document.id,),
+                ).fetchone()
+                if row:
+                    source = DocumentDTO.model_validate_json(row["payload"])
+                    document = self._with_document_source(document, source)
             cursor = db.execute(
                 "UPDATE documents SET source_url = ?, payload = ? WHERE id = ?",
                 (document.source_url, document.model_dump_json(), document.id),
             )
             if not cursor.rowcount:
                 raise LookupError(f"document not found: {document.id}")
+
+    @staticmethod
+    def _with_document_source(document: DocumentDTO, source: DocumentDTO) -> DocumentDTO:
+        return document.model_copy(update={
+            "source_url": source.source_url,
+            "source_kind": source.source_kind,
+            "published_at": document.published_at or source.published_at,
+        })
 
     def get_document(self, document_id: str) -> DocumentDTO | None:
         return self._get("documents", DocumentDTO, document_id)
@@ -168,7 +205,7 @@ class SQLiteRepository:
         claim_id: str | None = None, case_id: str | None = None,
         entity_id: str | None = None, event_status: str | None = None,
         review_state: str | None = None, source_kind: str | None = None,
-        collection_day: str | None = None,
+        collection_day: str | None = None, added_day: str | None = None,
     ) -> BrowsePage[DocumentSummaryDTO | ClaimSummaryDTO | CaseSummaryDTO | PatternSummaryDTO]:
         tables = {"documents": "documents", "claims": "claims", "cases": "cases", "patterns": "patterns"}
         table = tables[kind]
@@ -180,7 +217,12 @@ class SQLiteRepository:
         if kind == "claims":
             conditions.append("t.active = 1")
         if kind == "cases":
-            conditions.append("COALESCE(json_extract(t.payload, '$.status'), 'active') = 'active'")
+            conditions.append(_ACTIVE_CASE)
+            if added_day == "undated":
+                conditions.append("t.added_at IS NULL")
+            elif added_day is not None:
+                conditions.append(f"{_CASE_ADDED_DAY} = ?")
+                values.append(added_day)
         if kind == "patterns" and status is None:
             conditions.append("t.status NOT IN ('archived', 'superseded')")
         if status:
@@ -239,7 +281,10 @@ class SQLiteRepository:
             conditions.append("(" + " OR ".join(checks) + ")")
             values.extend([query.strip().casefold()] * len(checks))
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
-        order = "json_extract(t.payload, '$.ingested_at') DESC, t.id DESC" if kind == "documents" else "t.rowid, t.id"
+        order = {
+            "documents": "json_extract(t.payload, '$.ingested_at') DESC, t.id DESC",
+            "cases": "t.added_at DESC, t.rowid, t.id",
+        }.get(kind, "t.rowid, t.id")
         projections = {
             "documents": """t.id, json_extract(t.payload,'$.title') AS title,
                 substr(json_extract(t.payload,'$.normalized_text'),1,120) AS preview,
@@ -263,7 +308,7 @@ class SQLiteRepository:
                 json_extract(t.payload,'$.event_status') AS event_status, json_extract(t.payload,'$.event_time') AS event_time,
                 json_extract(t.payload,'$.evidence.quote') AS evidence_quote,
                 json_extract(t.payload,'$.review_state') AS review_state""",
-            "cases": """t.id, t.primary_entity_id, json_extract(t.payload,'$.subject_name') AS subject_name,
+            "cases": """t.id, t.primary_entity_id, t.added_at, json_extract(t.payload,'$.subject_name') AS subject_name,
                 json_extract(t.payload,'$.action') AS action, json_extract(t.payload,'$.target') AS target,
                 json_extract(t.payload,'$.outcome_summary') AS outcome_summary,
                 json_extract(t.payload,'$.review_state') AS review_state""",
@@ -354,6 +399,25 @@ class SQLiteRepository:
         return DocumentDayPageDTO(
             items=items, total=totals['days'], document_total=totals['documents'],
             limit=limit, offset=offset, has_more=offset + len(items) < totals['days'],
+        )
+
+    def browse_case_days(self, limit: int, offset: int, *, oldest_first: bool = False) -> CaseDayPageDTO:
+        grouped = (
+            f"SELECT {_CASE_ADDED_DAY} AS day, count(*) AS case_count "
+            f"FROM cases t WHERE {_ACTIVE_CASE} GROUP BY day"
+        )
+        direction = "ASC" if oldest_first else "DESC"
+        with self._session() as db:
+            db.execute("BEGIN")
+            total, case_total = db.execute(
+                f"SELECT count(*), coalesce(sum(case_count), 0) FROM ({grouped})",
+            ).fetchone()
+            rows = db.execute(
+                f"{grouped} ORDER BY day IS NULL, day {direction} LIMIT ? OFFSET ?", (limit, offset),
+            ).fetchall()
+        return CaseDayPageDTO(
+            items=[CaseDayDTO(**dict(row)) for row in rows], case_total=case_total,
+            total=total, limit=limit, offset=offset, has_more=offset + len(rows) < total,
         )
 
     def browse_entities(
@@ -577,18 +641,21 @@ class SQLiteRepository:
 
     def save_case(self, case: CaseDTO) -> None:
         with self._session() as db:
-            db.execute(
-                "INSERT INTO cases(id, primary_entity_id, payload) VALUES (?, ?, ?) "
-                "ON CONFLICT(id) DO UPDATE SET primary_entity_id=excluded.primary_entity_id, payload=excluded.payload",
-                (case.id, case.primary_entity_id, case.model_dump_json()),
+            self._write_case(db, case)
+
+    @staticmethod
+    def _write_case(db: sqlite3.Connection, case: CaseDTO) -> None:
+        db.execute(
+            "INSERT INTO cases(id, primary_entity_id, payload, added_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET primary_entity_id=excluded.primary_entity_id, payload=excluded.payload",
+            (case.id, case.primary_entity_id, case.model_dump_json(), utc_now().isoformat(timespec="microseconds")),
+        )
+        db.execute("DELETE FROM case_claims WHERE case_id = ?", (case.id,))
+        for role in ("action", "context", "outcome", "counter"):
+            db.executemany(
+                "INSERT INTO case_claims(case_id, claim_id, role) VALUES (?, ?, ?)",
+                ((case.id, claim_id, role) for claim_id in getattr(case, f"{role}_claim_ids")),
             )
-            db.execute("DELETE FROM case_claims WHERE case_id = ?", (case.id,))
-            for role in ("action", "context", "outcome", "counter"):
-                for claim_id in getattr(case, f"{role}_claim_ids"):
-                    db.execute(
-                        "INSERT INTO case_claims(case_id, claim_id, role) VALUES (?, ?, ?)",
-                        (case.id, claim_id, role),
-                    )
 
     def get_case(self, case_id: str) -> CaseDTO | None:
         return self._get("cases", CaseDTO, case_id)
@@ -760,15 +827,7 @@ class SQLiteRepository:
                                   "context", "outcome_summary", "pattern_text"):
                         setattr(case, field, getattr(draft, field))
             for case in changed:
-                db.execute("INSERT INTO cases(id, primary_entity_id, payload) VALUES (?, ?, ?) "
-                           "ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, "
-                           "primary_entity_id=excluded.primary_entity_id",
-                           (case.id, case.primary_entity_id, case.model_dump_json()))
-                db.execute("DELETE FROM case_claims WHERE case_id = ?", (case.id,))
-                for role in roles:
-                    for claim_id in getattr(case, f"{role}_claim_ids"):
-                        db.execute("INSERT INTO case_claims(case_id, claim_id, role) VALUES (?, ?, ?)",
-                                   (case.id, claim_id, role))
+                self._write_case(db, case)
             for draft in moved:
                 draft.case_id = destination.id
                 db.execute("UPDATE case_drafts SET case_id = ?, payload = ? WHERE id = ?",

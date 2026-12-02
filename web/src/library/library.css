@@ -7,6 +7,11 @@
 .library-page .library-inline-link, .library-page .library-clear { border: 0; border-radius: 0; padding: 0; background: transparent; color: #426650; text-align: left; }
 .library-page .library-inline-link:hover:not(:disabled), .library-page .library-clear:hover:not(:disabled) { border: 0; background: transparent; text-decoration: underline; text-underline-offset: 3px; }
 .library-controls { margin-bottom: 20px; }
+.case-filter-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; font-size: 13px; }
+.case-filter-bar select { margin-left: auto; }
+.case-keyword-filter { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; color: #526759; }
+.case-keyword-filter input { accent-color: #426650; margin: 0; }
+.library-cases .document-day-body .library-row:first-child { border-top: 0; padding-top: 0; }
 .library-filter { display: flex; flex-wrap: wrap; align-items: baseline; gap: 14px; padding: 0; margin: 0 0 6px; border: 0; min-width: 0; }
 .library-filter legend { float: left; padding: 3px 0; margin-right: 14px; color: #7b857e; font-size: 12px; }
 .library-filter-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }

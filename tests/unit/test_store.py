@@ -1,3 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 from baseline.domain.models import ClaimDTO, DocumentDTO, EntityRef, Evidence, ExtractionResult
 
 
@@ -24,6 +27,22 @@ def test_database_initialization_is_idempotent_and_import_deduplicates(tmp_path)
     db.initialize()
     duplicate = db.save_document(document())
     assert duplicate.id == first.id
+    assert len(db.list_documents()) == 1
+
+
+def test_parallel_document_imports_return_the_same_id(tmp_path):
+    from baseline.store.sqlite import SQLiteRepository
+
+    db = SQLiteRepository(tmp_path / "baseline.sqlite3")
+    workers = 8
+    start = Barrier(workers)
+
+    def save(_):
+        start.wait()
+        return db.save_document(document()).id
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        assert len(set(pool.map(save, range(workers)))) == 1
     assert len(db.list_documents()) == 1
 
 

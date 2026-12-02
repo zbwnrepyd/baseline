@@ -2,12 +2,17 @@ import os
 import sys
 
 import anyio
+import httpx
 from fastapi.testclient import TestClient
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from baseline.api.server import create_app
+from baseline.domain.models import ExtractionError, ExtractionResult
+from baseline.mcp_server import create_server
+from baseline.services.commands import CommandService
 from baseline.services.demo import demo_records
+from baseline.services.query import QueryService
 from baseline.store.sqlite import SQLiteRepository
 
 
@@ -91,5 +96,89 @@ def test_agent_input_and_http_read_the_same_artifacts(tmp_path):
             })
             assert repeated.structured_content["processing"]["patterns_need_recompute"] is True
             assert http.get(f"/api/patterns/{pattern_id}").json()["status"] == "needs_recompute"
+
+    anyio.run(exercise)
+
+
+def test_mcp_daily_uses_existing_import_tool_and_processes_available_source(tmp_path, monkeypatch):
+    html = (
+        '<html><head><title>公司甲的公告</title>'
+        '<meta property="article:published_time" content="2026-11-27"></head>'
+        '<body><article><h1>公司甲的公告</h1><p>'
+        + "公司甲把软件上线给现有客户。" * 20
+        + "</p></article></body></html>"
+    )
+    monkeypatch.setattr("baseline.ingest.sources.httpx.get", lambda url, **kwargs: httpx.Response(
+        200, text=html, request=httpx.Request("GET", url),
+    ))
+    monkeypatch.setenv("MODEL_BASE_URL", "https://model.example")
+    monkeypatch.setenv("MODEL_NAME", "test-model")
+    monkeypatch.setattr(
+        "baseline.extract.provider.CompatibleExtractor.extract",
+        lambda self, document_id, text: ExtractionResult(document_id=document_id),
+    )
+    repo = SQLiteRepository(tmp_path / "daily-mcp.sqlite3")
+    server = create_server(QueryService(repo), CommandService(repo))
+
+    async def exercise():
+        result = await server.call_tool("import_and_process_document", {
+            "mode": "live",
+            "resolve_sources": True,
+            "text": """
+# 初创公司关键决策日报
+### 01｜公司甲：软件上线
+来源：[公司公告](https://news.example/first)，2026-11-27。
+### 02｜公司乙：扩大市场
+来源：未知媒体，2026-11-27。
+""",
+        })
+        assert not result.is_error
+        success, missing = result.structured_content["items"]
+        assert success["status"] == "processed"
+        assert success["processing"]["mode"] == "live"
+        assert success["ui_path"].endswith(success["document_id"])
+        assert missing["document_id"] is None and missing["error"]
+        assert result.structured_content["errors"]
+        assert len(repo.list_documents()) == 1
+
+    anyio.run(exercise)
+
+
+def test_mcp_daily_processes_a_repeated_failed_document_once(tmp_path, monkeypatch):
+    html = (
+        "<html><head><title>原始报道</title></head><body><article><h1>原始报道</h1><p>"
+        + "这是一篇可读取的原始报道。" * 20
+        + "</p></article></body></html>"
+    )
+    monkeypatch.setattr("baseline.ingest.sources.httpx.get", lambda url, **kwargs: httpx.Response(
+        200, text=html, request=httpx.Request("GET", url),
+    ))
+    monkeypatch.setenv("MODEL_BASE_URL", "https://model.example")
+    monkeypatch.setenv("MODEL_NAME", "test-model")
+    calls = []
+
+    def extract(self, document_id, text):
+        calls.append(document_id)
+        return ExtractionResult(document_id=document_id, errors=[
+            ExtractionError(segment_index=0, message="模型返回错误"),
+        ])
+
+    monkeypatch.setattr("baseline.extract.provider.CompatibleExtractor.extract", extract)
+    repo = SQLiteRepository(tmp_path / "daily-mcp.sqlite3")
+    server = create_server(QueryService(repo), CommandService(repo))
+
+    async def exercise():
+        result = await server.call_tool("import_and_process_document", {
+            "mode": "live", "resolve_sources": True, "text": """
+01｜第一条
+来源：https://news.example/first
+02｜重复引用
+来源：https://news.example/first
+""",
+        })
+        first, second = result.structured_content["items"]
+        assert first["status"] == second["status"] == "failed"
+        assert calls == [first["document_id"]]
+        assert first["document_id"] == second["document_id"]
 
     anyio.run(exercise)

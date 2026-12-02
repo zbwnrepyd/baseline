@@ -1,9 +1,18 @@
 import json
 import os
+from base64 import b64decode
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
-from baseline.domain.models import DocumentDTO, FeedbackDTO, PatternStatement
+from baseline.domain.models import (
+    DocumentDTO,
+    FeedbackDTO,
+    PatternStatement,
+    SourceImportBatch,
+    SourceImportItem,
+)
 from baseline.domain.ports import Repository
 
 
@@ -105,6 +114,104 @@ class CommandService:
         if not resolved_title:
             resolved_title = next(line.strip() for line in text.splitlines() if line.strip())[:40]
         return import_text(self.repository, resolved_title, text, source_url)
+
+    def import_material(
+        self,
+        *,
+        title: str | None = None,
+        text: str | None = None,
+        url: str | None = None,
+        source_url: str | None = None,
+        resolve_sources: bool = False,
+        pdf_base64: str | None = None,
+    ) -> DocumentDTO | SourceImportBatch:
+        from baseline.ingest import import_article
+        from baseline.ingest.provenance import research_sources
+        from baseline.ingest.sources import (
+            ResolvedSource,
+            material_links,
+            resolve_daily_sources,
+            resolve_link,
+            source_url_key,
+        )
+
+        pdf_links = ()
+        if pdf_base64 is not None:
+            from baseline.ingest.pdf import read_pdf
+
+            if url:
+                raise ValueError("请提交 PDF 或原文 URL。")
+            try:
+                data = b64decode(pdf_base64, validate=True)
+            except ValueError as error:
+                raise ValueError("PDF 数据格式无效。") from error
+            pdf = read_pdf(data)
+            pdf_links = pdf.links
+            if not pdf.text and not (pdf_links and resolve_sources):
+                raise ValueError("PDF 没有可提取的文字，请提供带文字层的版本或粘贴 OCR 文本。")
+            title = title or pdf.title
+            text = "\n\n".join(part for part in (pdf.text, text) if part) or "\n".join(pdf_links)
+
+        if not resolve_sources or not text or not text.strip() or url:
+            return self.import_document(title=title, text=text, url=url, source_url=source_url)
+
+        library = self.repository.list_documents()
+        sources = resolve_daily_sources(text) if pdf_base64 is None else None
+        search_key = os.environ.get("BRAVE_SEARCH_API_KEY", "").strip()
+        if sources is None:
+            links = list(dict.fromkeys([
+                *([source_url] if source_url else []), *pdf_links, *material_links(text),
+            ]))
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                sources = list(pool.map(resolve_link, links))
+            research = bool(search_key or any(doc.source_url for doc in library))
+        else:
+            research = bool(search_key and any(source.error for source in sources))
+
+        if research:
+            try:
+                model = live_configuration()
+            except ValueError:
+                sources.append(ResolvedSource("材料溯源", error="请配置 live 模型或补充原文链接。"))
+            else:
+                sources.extend(research_sources(
+                    "\n\n".join(part for part in (title, text) if part), library, model, search_key,
+                    [source.article for source in sources if source.article],
+                ))
+        if not sources:
+            error = "没有可定位的公开原文。可补充名称、出处或原文链接。"
+            if not search_key:
+                error += "全网搜索可通过 BRAVE_SEARCH_API_KEY 启用。"
+            sources.append(ResolvedSource(title or "材料溯源", error=error))
+
+        existing: dict[str, list[DocumentDTO]] = defaultdict(list)
+        for doc in library:
+            if doc.source_url:
+                existing[source_url_key(doc.source_url)].append(doc)
+        items = []
+        for source in sources:
+            article = source.article
+            if article is None:
+                items.append(SourceImportItem(title=source.title, error=source.error))
+                continue
+            key = source_url_key(article.source_url)
+            document = next((
+                doc for doc in existing[key]
+                if doc.normalized_text == article.text
+                or (
+                    doc.published_at is not None and doc.published_at == article.published_at
+                    and doc.normalized_text.endswith(f"\n\n{article.text}")
+                )
+            ), None)
+            if document is None:
+                document = import_article(self.repository, article)
+                existing[key].append(document)
+            items.append(SourceImportItem(
+                title=source.title, document_id=document.id,
+                source_url=document.source_url, status=document.status,
+                quote=source.quote, relation=source.relation,
+            ))
+        return SourceImportBatch(items=items)
 
     def invalidate_patterns(self, pattern_ids: set[str] | None = None) -> None:
         for pattern in self.repository.list_patterns():

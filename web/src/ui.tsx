@@ -1,15 +1,14 @@
 import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
-import { entityName, originalMention, statusLabel, eventStatusLabel } from './view-model.mjs'
+import { entityName, originalMention, statusLabel } from './view-model.mjs'
 import type { Claim, EntityRef } from './types'
 import { evidenceRange } from './reader/reader-helpers.mjs'
 
 const labels: Record<string, string> = {
   pending: '待处理', processed: '已处理', failed: '处理失败', candidate: '候选', active: 'Baseline',
-  superseded: '已替代', archived: '已归档', auto: '自动', needs_review: '需核对',
+  superseded: '已替代', archived: '已归档', needs_review: '需核对',
   pattern_only: '行动模式', observational_outcomes: '有结果记录', comparative_evidence: '有对照证据',
   member: '已纳入', excluded: '已排除', supports_effect: '支持效果', against_effect: '效果反例', unknown: '结果未知',
-  observed: '观察记录', reported: '来源报道', opinion: '观点', forecast: '预测', hypothesis: '假设',
 }
 
 export const label = (value: string) => labels[value] ?? statusLabel(value)
@@ -19,15 +18,17 @@ export function Badge({ value }: { value: string }) {
   return <span className={`badge ${value}`}>{label(value)}</span>
 }
 
-export function ClaimTags({ claim }: { claim: Pick<Claim, 'modality'> & { event_status?: string | null } }) {
-  const notes: Record<string, string> = {
-    actual: '原文记录已发生。', planned: '原文记录为计划。',
-    negated: '原文否认或记录未实施的行动。', uncertain: '已标记为无法确定是否发生。',
-  }
-  return <span className="claim-tags">
-    <Badge value={claim.modality} />
-    <span className={`badge event-${claim.event_status || 'unmarked'}`} title={notes[claim.event_status || ''] || '尚未标注事件状态。'}>{eventStatusLabel(claim.event_status)}</span>
-  </span>
+const claimFraming: Record<string, string> = {
+  opinion: '这是来源的观点。', forecast: '这是来源的预测。', hypothesis: '这是来源提出的假设。',
+}
+const claimEventContext: Record<string, string> = {
+  planned: '原文说的是计划。', negated: '原文包含否定表述。', uncertain: '原文未明确是否发生。',
+}
+
+export function ClaimContext({ claim }: { claim: Pick<Claim, 'modality'> & { event_status?: string | null } }) {
+  const event = claim.modality === 'forecast' && claim.event_status === 'planned' ? '' : claimEventContext[claim.event_status ?? '']
+  const text = (claimFraming[claim.modality] ?? '') + (event ?? '')
+  return text ? <small className="claim-context">{text}</small> : null
 }
 
 export function Empty({ children }: { children: ReactNode }) {

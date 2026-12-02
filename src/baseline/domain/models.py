@@ -47,6 +47,20 @@ class DocumentDTO(BaseModel):
     cleaning_version: str | None = None
 
 
+class SourceImportItem(BaseModel):
+    title: str
+    document_id: str | None = None
+    status: Literal["pending", "processed", "failed"] | None = None
+    source_url: str | None = None
+    error: str | None = None
+    quote: str | None = None
+    relation: Literal["support", "conflict", "context"] | None = None
+
+
+class SourceImportBatch(BaseModel):
+    items: list[SourceImportItem]
+
+
 class EntityDTO(BaseModel):
     id: str = Field(default_factory=new_id)
     kind: str = "unknown"
@@ -343,6 +357,7 @@ class CaseSummaryDTO(BaseModel):
     target: str | None
     outcome_summary: str | None
     review_state: str
+    added_at: datetime | None = None
     primary_entity_id: str = ""
     sources: list[CaseSourceDTO] = Field(default_factory=list)
     match_kind: Literal["keyword", "similar"] | None = None
@@ -388,6 +403,15 @@ class DocumentDayDTO(BaseModel):
 
 class DocumentDayPageDTO(BrowsePage[DocumentDayDTO]):
     document_total: int
+
+
+class CaseDayDTO(BaseModel):
+    day: str | None
+    case_count: int
+
+
+class CaseDayPageDTO(BrowsePage[CaseDayDTO]):
+    case_total: int
 
 
 class PatternMemberDTO(BaseModel):

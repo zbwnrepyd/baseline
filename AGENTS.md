@@ -7,7 +7,7 @@
 1. `README.md`：当前运行方法、能力与限制。
 2. `BASELINE_SPEC.md`：目标、功能与验收。
 3. `CONTRACTS.md`：类型、数据库与模块接口。
-4. `PARALLEL_PLAN.md` 和 `HANDOFF.md`：任务分工与交接模板。
+4. `ARCHITECTURE.md` 和 `HANDOFF.md`：现有实现与交接模板。`PARALLEL_PLAN.md` 记录首次集成。
 
 冲突优先级：用户最新明确要求 > `CONTRACTS.md` > `BASELINE_SPEC.md` > 模块实现习惯。
 根目录若还有 `REVISIONS.md`，说明它尚未合入，主 Agent 先把它合入上面三份文档再做别的。
@@ -15,13 +15,13 @@
 ## 业务不变量
 
 - Claim 是「某来源作出的陈述」，不等于事实；每条 Claim 带原文引句。
-- 任何文档都抽 Claim；只有「主体 + 实际行动证据」才成 Case。发现内容来自有效行动 Claim；Case 用于同事件去重和证据归集，不让自由摘要替代原始关系。
+- 处理已收录原文时抽取 Claim。只有「主体 + 实际行动证据」才成 Case。发现使用有效行动 Claim，Case 用于同事件去重和证据归集。
 - 行动、推测机制、观察结果分开保存；时间先后不写成因果。
 - 不预设模式类别或标签，名称和标签从 Case 归纳。
 - 同一 origin 的转载算一个来源；同一主体的多篇文章算一个主体。
 - Baseline 晋级是满足可配置门槛的规则结果，不是真实性证明。
 - 「属于某模式」和「效果好不好」是两个字段；反例不减少成员计数。
-- 人工设过的字段和关系以反馈日志为准，每次自动运行最后重放；其余派生数据照常重算。
+- 人工修正以反馈日志为准，在依赖它的步骤计算前生效。重抽先重放上游反馈再解析主体和组装 Case。发现时按已生效的成员关系和人工设值计算统计及晋级。
 - Pattern → Case → Claim → Document 逐层可反查。
 
 ## 架构目标与现有检查
@@ -61,7 +61,9 @@ uv run ruff check .
 uv run baseline init
 uv run baseline discover --mode live
 uv run baseline serve-api
-npm --prefix web install
+npm ci --prefix web
+npm --prefix web test
+npm --prefix web run build
 npm --prefix web run dev
 ```
 

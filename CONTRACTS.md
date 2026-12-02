@@ -1,8 +1,20 @@
 # Baseline — 数据契约与接口（Contract Freeze v1）
 
+## 2026-11-28 案例新增日期
+
+- `GET /api/case-days?query=&search_mode=keyword&sort=newest&limit=&offset=` 返回日期目录 `items=[{day,case_count}]`、匹配案例总数 `case_total` 及标准分页字段，`total` 为分组数。支持 `newest/oldest` 和原有关键词／相关检索。未记录新增时间的分组用 `day=null`，排在有日期的分组之后。
+- `GET /api/library/cases?added_day=YYYY-MM-DD` 按 Asia/Shanghai 的案例首次入库日筛选，`added_day=undated` 读取未记录首次入库时间的案例。筛选先于计数和分页，可组合搜索，摘要中的 `added_at` 为 UTC 时间戳或 `null`。
+- SQLite 在首次插入 Case ID 时记录 `added_at`。同 ID 重抽或更新沿用原时间，拆分产生的新 ID 记录新时间。列表按新增时间倒序，相关文本搜索按匹配度排序。
+
+## 2026-11-29 材料溯源与原文导入
+
+- `POST /api/documents` 接收 `text`、单篇 `url` 或 `pdf_base64`（可同时附 `text` 作为说明）。`resolve_sources` 默认 `false`。设为 `true` 的文字或 PDF 走通用溯源，返回 `{items: [{title, document_id, status, source_url, error, quote, relation}]}`。单链接及普通保存返回 `DocumentDTO`。失败项保留原因，`document_id` 和 `status` 为 `null`。搜索发现的匹配返回 `quote` 原文引句及 `relation=support|conflict|context`；直接给定的引用无须标注关系。Web 对文字和 PDF 自动开启溯源，用户选择按纯文本保存单个链接时关闭。
+- `import_and_process_document` 在 `mode=live` 时同样支持 `resolve_sources=true` 和 `pdf_base64`。成功项还含 `processing` 和 `ui_path`，各项错误也汇总到顶层 `errors`。单篇字段继续用于单篇调用。
+- 链接取回原文。无链接时，live 模型每轮可提出最多四条检索线索，候选 URL 来自已有资料来源和可选的 Brave Search。只有可在抓取正文中逐字定位的搜索引句才形成匹配。Founderland 编号条目仍按公开 sitemap、主体和刊发日定位。原文按正文哈希去重。同来源、同刊发日且历史记录末尾为完整正文时复用旧 ID。
+
 ## 2026-11-18 分模块索引（覆盖先前常驻筛选条）
 
-- 主导航为单层水平导航；资料默认收录日目录，Claim/Case 默认描述查询，Pattern 默认最近完成的 live 发现变化。主体/来源选项按需展开，状态独立标签，URL 保留条件、日期目录页及日内页。
+- 主导航为单层水平导航；资料按收录日、Case 按新增日浏览，Claim 支持描述查询，Pattern 默认最近完成的 live 发现变化。URL 保留条件、日期目录页及日内页。
 - `GET /api/document-days?query=&status=&source_kind=&limit=&offset=` 返回 `DocumentDayPageDTO`：`items=[{day,document_count}]`、`document_total`（匹配文章数）及标准分页字段，total 为日期数。日期以 ingested_at 的 Asia/Shanghai 收录日为准。`/api/library/documents` 增加 `collection_day=YYYY-MM-DD`，与目录使用相同搜索/硬条件。
 - Claim摘要增加 `document_ingested_at`；Case摘要增加 `primary_entity_id`、`sources=[{document_id,document_title,ingested_at,claim_id}]`，来源只取仍 active 的行动关联，每篇文章一次，待审来源仍可查看，摘要不替代Case成立资格检查。
 - Claim/Case列表增加 `search_mode=keyword|related`，旧客户端默认keyword，Web非空查询默认related；摘要 `match_kind=keyword|similar|null`。相关检索先应用所有硬条件再排序/分页；整串已知名称或别名按实际主体/对象参与者匹配，显式entity_id仍保持主主体语义。Case查询纳入行动引句，模型失败返回关键词结果及分页外壳 `search_warning`。查询不写业务关系。
@@ -14,11 +26,11 @@
 - `/api/library/{kind}` 保留关键词及关联参数，新增可选 `entity_id`（Claim 主语／Case 主体／Pattern 有效成员主体）、`event_status`（Claim）、`review_state`（Claim/Case）、`source_kind`（Document）。字段之间 AND，筛选先于计数与分页；不支持的组合返回 400。
 - `GET /api/entities?query=&limit=20&offset=0&entity_id=` 返回 `BrowsePage[EntityOptionDTO]`，选项为 `{id,name,kind}`，名称或别名匹配，entity_id 可精确恢复选中项。主体按身份筛选，不按显示名模糊过滤。
 - 前端 `filters` 随列表 URL 保留；改变筛选回第一页。文章来源类型、来源文章、独立来源组为不同概念。
-- Claim/Case 连续句是确定性的显示视图，不回写原始陈述或作为发现材料；发生状态与来源模态使用独立标签，原谓词作用域保留；Case.target 独立成句，不假定为动词宾语。结果和机制分别表达。
+- Claim/Case 连续句是确定性的显示视图，保留原谓词作用域与原文引句。Claim 的 Web 界面只在陈述旁交代影响读法的来源语境，事件状态、来源模态和复核状态仍供后端组装、证据核对及 API 使用。Case.target 独立成句，结果和机制分别表达。
 - `DocumentDTO.source_segments=[]`、`cleaning_version=null` 向后兼容；每段 `{start,end,kind:body|comment|boilerplate|unknown,speaker?,reason?}` 使用稳定 normalized_text 坐标，原文和 hash 不变。`ClaimDTO.source_section=unknown`、`speaker=null` 由程序匹配证据所在分区赋值，不信任模型自行声明归属。
 - Live 处理以 v5 提示词选择正文／待判定段落；独立杂项与评论默认不发送。`POST /api/process` 可选 `include_comment_starts=[]` 只允许显式选择有发言者的评论段起点，保留评论者，不自动确认来源组。优先使用 `evidence.paragraph_ids=[id,...]` 引用输入段落，由程序恢复首尾段落之间的连续原文（允许包含原始媒体占位，不允许跨未选评论）；也兼容 `evidence.paragraph_id` 加 quote 的段内定位。仅空白差异允许唯一映射回精确原文，重叠重复也视为歧义；字符修改或跨排除区拼接仍待审。
 
-- 筛选状态标签单选可取消，主体/文章按需搜索分页平铺；文章按 ingested_at 上海收录日期进入目录。
+- 资料与模式的状态筛选单选可取消。Claim 主体和来源可按需搜索，文章按 ingested_at 的上海收录日期进入资料目录。
 - 查询值 `event_status=unmarked` 匹配 JSON null 或缺字段，与 uncertain 分开；不写入 Claim 状态枚举。
 
 ## 2026-11-16 行动证据与模式语义修订（覆盖旧聚类描述）
@@ -278,7 +290,7 @@ MCP Server 不复制业务逻辑，调用 CommandService 和 QueryService。使�
 | `get_document` | `document_id: str` | 文档、Claim 和处理报告 |
 | `get_case` | `case_id: str` | Case 及按角色关联的 Claim ID |
 | `get_evidence_batch` | `claim_ids: list[str]` | 各 Claim 的证据，未找到的 ID 分别列入 errors |
-| `import_and_process_document` | `mode`、正文及标题或 `url`，可选 `source_url` | 文档、Claim/Case 处理报告、Case ID 和错误；不自动发现模式 |
+| `import_and_process_document` | `mode`、`text`、`url` 或 `pdf_base64`，可选 `title`、`source_url`。live 可开启 `resolve_sources` | 单篇返回文档和处理报告，溯源批次返回各来源、核对结果和处理报告。两种形式均报告错误，模式发现另行调用 |
 | `discover_patterns` | `mode: fixture\|live` | 对全库 Case 发现模式，返回 Pattern ID |
 
 回答上层 Agent 时必须可追溯，不允许 MCP 返回「这是行业共识」而不附入选案例数与来源。
@@ -325,4 +337,4 @@ Contract Freeze 后：
 - `CaseDTO.status` 为 `active` 或 `superseded`，合并后的旧 Case 保留并指向 `superseded_by`；默认 Case 列表仅返回 active，按 ID 可读取历史。
 - `POST /api/feedback` 的 `merge_cases` 使用目标 Case 的 ID 和 `payload.case_id`（被合并 Case）；`split_case` 使用目标 Case 的 ID 和 `payload.draft_ids`（迁出的草稿）。可通过 `GET /api/cases/{id}/drafts` 获取草稿 ID。SQLite 在一笔事务中保存反馈、关联与草稿绑定。
 - 当前只支持同主体、证据可由已绑定草稿完整解释的 Case；已有 Pattern 关联、已有 Case 反馈、共享证据、重复结构调整等情形明确拒绝，尚未实现复杂关联迁移和界面。保护中的草稿重抽无法唯一匹配或结构发生变化时回滚并报告，不静默覆盖人工决定。
-- 正文和 URL 可通过 HTTP 导入；CSV 的导入函数已实现，但当前尚未暴露 CSV 或文件上传 HTTP 接口。
+- 正文、URL 和 PDF 可通过 HTTP 导入；CSV 的导入函数仍由 Python 提供。

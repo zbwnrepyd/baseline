@@ -74,9 +74,9 @@ test('列表将组合条件提交后端，筛选更改与清除回第一页', as
     browseClaims: async params => { calls.push(params); return page([], params.offset, 0) },
     browseDocuments: () => assert.fail(), browseCases: () => assert.fail(), browsePatterns: () => assert.fail(),
     libraryBrowseParams, message: String, FilterPicker() {}, Badge() {}, Empty() {}, Loading() {}, label: x => x,
-    claimSentence() {}, caseSentence() {}, eventStatusLabel() {}, promotionMissing() {},
+    claimSentence() {}, caseSentence() {}, promotionMissing() {},
   })
-  const filters = { document_id: 'doc', entity_id: 'entity', event_status: 'planned', review_state: 'needs_review' }
+  const filters = { document_id: 'doc', entity_id: 'entity' }
   const props = { kind: 'claims', query: '购物', page: 4, filters, onNavigate: patch => navigations.push(patch) }
   harness.render(props)
   await settle()
@@ -100,21 +100,21 @@ test('资料、案例与模式使用各自适用的服务端筛选组合', async
   const { libraryBrowseParams } = await import('../src/navigation.mjs')
   for (const [kind, filters] of [
     ['documents', { status: 'processed', source_kind: 'url' }],
-    ['cases', { entity_id: 'entity', document_id: 'doc', review_state: 'auto' }],
+    ['cases', { case_sort: 'oldest', added_day: '2026-11-18', case_page: '3' }],
     ['patterns', { entity_id: 'entity', status: 'active', pattern_view: 'library' }],
   ]) {
     const calls = []
     const load = async params => { calls.push(params); return page([]) }
     const harness = await componentHarness('../src/library/LibraryPage.tsx', 'LibraryPage', {
-      browseDocuments: load, browseDocumentDays: load, browseCases: load, browsePatterns: load, browseClaims: () => assert.fail(),
+      browseDocuments: load, browseDocumentDays: load, browseCaseDays: load, browsePatterns: load, browseClaims: () => assert.fail(),
       libraryBrowseParams, message: String, FilterPicker() {}, Badge() {}, Empty() {}, Loading() {}, label: x => x,
-      claimSentence() {}, caseSentence() {}, eventStatusLabel() {}, promotionMissing() {},
+      claimSentence() {}, caseSentence() {}, promotionMissing() {},
     })
     harness.render({ kind, filters, query: '词', page: 2 })
     await settle()
-    const apiFilters = {...filters}
+    const apiFilters = kind === 'cases' ? { sort: 'oldest', search_mode: 'related' } : { ...filters }
     delete apiFilters.pattern_view
-    assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), { query: '词', ...apiFilters, ...(kind === 'cases' ? {search_mode:'related'} : {}), limit: 20, offset: 20 })
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), { query: '词', ...apiFilters, limit: 20, offset: 20 })
     harness.unmount()
   }
 })
@@ -153,21 +153,18 @@ test('不同 ID 的同名主体在列表和已选项中可辨识', async () => {
 })
 
 
-test('事件状态为直接可点标签，不出现下拉框，点击已选标签取消条件', async () => {
-  const { libraryBrowseParams } = await import('../src/navigation.mjs')
-  const changes = []
+test('陈述列表用搜索与出处定位，不展示内部事件或审核状态筛选', async () => {
+  const { libraryBrowseParams, parseLocation } = await import('../src/navigation.mjs')
+  const requests = []
   const harness = await componentHarness('../src/library/LibraryPage.tsx', 'LibraryPage', {
-    browseClaims: async () => page([]), libraryBrowseParams, message: String, FilterPicker() {}, Badge() {}, Empty() {}, Loading() {}, label: x => x,
+    browseClaims: async params => { requests.push(params); return page([]) },
+    libraryBrowseParams, message: String, FilterPicker() {}, Badge() {}, Empty() {}, Loading() {},
   })
-  const props = {kind: 'claims', query: '', page: 2, filters: {event_status: 'planned'}, onNavigate: p => changes.push(p)}
-  const tree = harness.render(props)
-  assert.equal(elements(tree, n => n.type === 'select').length, 0)
-  assert.equal(elements(tree, n => n.type === 'aside').length, 0)
-  const planned = byText(tree, '计划中')
-  assert.equal(planned.props['aria-pressed'], true)
-  planned.props.onClick()
-  assert.deepEqual(JSON.parse(JSON.stringify(changes)), [{filters: {}, page: 1}])
-  assert.ok(byText(tree, '未标注'))
+  const { filters } = parseLocation('?view=claims&document_id=doc&event_status=planned&review_state=auto')
+  const tree = harness.render({kind: 'claims', query: '', page: 1, filters})
+  for (const text of ['事件', '审核', '计划中', '未标注', '自动']) assert.equal(byText(tree, text), undefined)
+  assert.ok(byText(tree, '主体 / 来源'))
+  assert.deepEqual(requests[0], { query: '', document_id: 'doc', limit: 20, offset: 0 })
   harness.unmount()
 })
 

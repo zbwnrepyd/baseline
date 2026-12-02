@@ -2,8 +2,8 @@ const views = ['documents', 'claims', 'cases', 'patterns']
 const kinds = ['document', 'claim', 'case', 'pattern']
 const filterKeys = {
   documents: ['status', 'source_kind', 'collection_day', 'document_page'],
-  claims: ['document_id', 'entity_id', 'event_status', 'review_state', 'search_mode'],
-  cases: ['document_id', 'entity_id', 'review_state', 'search_mode'],
+  claims: ['document_id', 'entity_id', 'search_mode'],
+  cases: ['added_day', 'case_page', 'case_sort', 'search_mode'],
   patterns: ['entity_id', 'status', 'pattern_view', 'discovery_run'],
 }
 
@@ -14,6 +14,8 @@ function filtersFor(view, filters = {}) {
 export function libraryBrowseParams(view, query, filters, page) {
   const selected = filtersFor(view, filters)
   delete selected.document_page
+  delete selected.case_page
+  delete selected.case_sort
   delete selected.pattern_view
   delete selected.discovery_run
   if ((view === 'claims' || view === 'cases') && query.trim()) selected.search_mode = filters?.search_mode === 'keyword' ? 'keyword' : 'related'
@@ -22,16 +24,20 @@ export function libraryBrowseParams(view, query, filters, page) {
 }
 
 export function updateLibraryLocation(location, patch) {
-  const documentPositionOnly = location.view === 'documents' && !('query' in patch) && 'filters' in patch
-    && ['status', 'source_kind'].every(key => (patch.filters?.[key] || '') === (location.filters?.[key] || ''))
+  const dayPosition = {
+    documents: { conditions: ['status', 'source_kind'], day: 'collection_day', page: 'document_page' },
+    cases: { conditions: ['case_sort', 'search_mode'], day: 'added_day', page: 'case_page' },
+  }[location.view]
+  const dayPositionOnly = dayPosition && !('query' in patch) && 'filters' in patch
+    && dayPosition.conditions.every(key => (patch.filters?.[key] || '') === (location.filters?.[key] || ''))
   const runSelectionOnly = location.view === 'patterns' && !('query' in patch) && 'filters' in patch
     && ['status', 'entity_id', 'pattern_view'].every(key => (patch.filters?.[key] || '') === (location.filters?.[key] || ''))
-  const changed = 'query' in patch || ('filters' in patch && !documentPositionOnly && !runSelectionOnly)
+  const changed = 'query' in patch || ('filters' in patch && !dayPositionOnly && !runSelectionOnly)
   const next = { ...location, ...patch, page: changed ? 1 : patch.page ?? location.page, route: null }
-  if (location.view === 'documents' && (changed || 'page' in patch) && next.filters) {
+  if (dayPosition && (changed || 'page' in patch) && next.filters) {
     next.filters = { ...next.filters }
-    delete next.filters.collection_day
-    delete next.filters.document_page
+    delete next.filters[dayPosition.day]
+    delete next.filters[dayPosition.page]
   }
   if (location.view === 'patterns' && 'page' in patch && next.filters) {
     next.filters = { ...next.filters }

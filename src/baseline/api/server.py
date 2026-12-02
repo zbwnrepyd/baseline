@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from baseline.domain.models import (
     BrowsePage,
+    CaseDayPageDTO,
     CaseDTO,
     CaseSummaryDTO,
     ClaimDTO,
@@ -23,6 +24,7 @@ from baseline.domain.models import (
     OriginGroupDTO,
     PatternDTO,
     PatternSummaryDTO,
+    SourceImportBatch,
     StoredCaseDraft,
 )
 from baseline.domain.ports import Embedder, Repository
@@ -36,6 +38,8 @@ class DocumentImport(BaseModel):
     text: str | None = None
     url: str | None = None
     source_url: str | None = None
+    resolve_sources: bool = False
+    pdf_base64: str | None = None
 
 
 class ProcessRequest(BaseModel):
@@ -81,16 +85,17 @@ def create_app(repository: Repository | None = None, *, embedder: Embedder | Non
         entity_id: str | None = None,
         event_status: Literal["actual", "planned", "negated", "uncertain", "unmarked"] | None = None,
         review_state: Literal["auto", "needs_review"] | None = None, source_kind: str | None = None,
-        collection_day: date | None = None,
+        collection_day: date | None = None, added_day: date | Literal["undated"] | None = None,
         search_mode: Literal["keyword", "related"] = "keyword",
     ):
         filters = {"status": status, "document_id": document_id, "claim_id": claim_id, "case_id": case_id,
                    "entity_id": entity_id, "event_status": event_status,
                    "review_state": review_state, "source_kind": source_kind,
-                   "collection_day": collection_day.isoformat() if collection_day else None}
+                   "collection_day": collection_day.isoformat() if collection_day else None,
+                   "added_day": added_day.isoformat() if isinstance(added_day, date) else added_day}
         allowed = {"documents": {"status", "source_kind", "collection_day"},
                    "claims": {"document_id", "entity_id", "event_status", "review_state"},
-                   "cases": {"document_id", "claim_id", "entity_id", "review_state"},
+                   "cases": {"document_id", "claim_id", "entity_id", "review_state", "added_day"},
                    "patterns": {"status", "case_id", "entity_id"}}
         if any(value is not None and key not in allowed[kind] for key, value in filters.items()):
             raise HTTPException(status_code=400, detail="filter is not supported for this list")
@@ -105,6 +110,15 @@ def create_app(repository: Repository | None = None, *, embedder: Embedder | Non
         status: str | None = None, source_kind: str | None = None,
     ):
         return service.browse_document_days(query, limit, offset, status=status, source_kind=source_kind)
+
+    @app.get("/api/case-days", response_model=CaseDayPageDTO)
+    def browse_case_days(
+        query: str = "", sort: Literal["newest", "oldest"] = "newest",
+        search_mode: Literal["keyword", "related"] = "keyword",
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=9223372036854775807),
+    ):
+        return service.browse_case_days(query, limit, offset, oldest_first=sort == "oldest", search_mode=search_mode)
 
     @app.get("/api/discovery-runs", response_model=BrowsePage[DiscoveryRunSummaryDTO])
     def browse_discovery_runs(
@@ -131,11 +145,11 @@ def create_app(repository: Repository | None = None, *, embedder: Embedder | Non
     def list_documents() -> list[DocumentDTO]:
         return service.list_documents()
 
-    @app.post("/api/documents", response_model=DocumentDTO, status_code=201)
-    def import_document(body: DocumentImport) -> DocumentDTO:
+    @app.post("/api/documents", status_code=201)
+    def import_document(body: DocumentImport) -> DocumentDTO | SourceImportBatch:
         try:
-            return commands.import_document(**body.model_dump())
-        except ValueError as exc:
+            return commands.import_material(**body.model_dump())
+        except (ValueError, httpx.HTTPError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/documents/{document_id}", response_model=DocumentDTO)

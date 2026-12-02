@@ -1,3 +1,6 @@
+import sqlite3
+from datetime import UTC, datetime
+
 from fastapi.testclient import TestClient
 
 from baseline.api.server import create_app
@@ -9,6 +12,7 @@ from baseline.domain.models import (
     ExtractionResult,
     PatternDTO,
 )
+from baseline.store import sqlite
 from baseline.store.sqlite import SQLiteRepository
 
 
@@ -180,8 +184,6 @@ def test_unmarked_event_status_matches_null_and_missing_but_not_uncertain(tmp_pa
 
 
 def test_document_day_directory_counts_before_paging_and_uses_shanghai_date(tmp_path):
-    from datetime import datetime
-
     repo = SQLiteRepository(tmp_path / 'db.sqlite')
     client = TestClient(create_app(repository=repo))
     for index in range(23):
@@ -228,3 +230,55 @@ def test_claim_and_case_summaries_return_direct_action_sources(tmp_path):
     assert summary['sources'][0]['document_id'] == doc['id']
     assert summary['sources'][0]['document_title'] == doc['title']
     assert summary['sources'][0]['claim_id'] in ids
+
+
+def test_case_added_day_filters_first_save_before_pagination(tmp_path, monkeypatch):
+    repo = SQLiteRepository(tmp_path / "db.sqlite")
+    client = TestClient(create_app(repository=repo))
+    cases = [
+        ("before-midnight", "2026-11-17T15:59:59.999999"),
+        ("at-midnight", "2026-11-17T16:00:00"),
+        ("after-midnight", "2026-11-17T17:00:00"),
+    ]
+    for case_id, time in cases:
+        added = datetime.fromisoformat(time).replace(tzinfo=UTC)
+        monkeypatch.setattr(sqlite, "utc_now", lambda added=added: added)
+        repo.save_case(CaseDTO(id=case_id, primary_entity_id="actor", action="发布工具"))
+    repo.save_case(CaseDTO(id="at-midnight", primary_entity_id="actor", action="发布新工具"))
+
+    url = "/api/library/cases"
+    filters = {"added_day": "2026-11-18", "entity_id": "actor", "query": "发布", "limit": 1}
+    page = client.get(url, params=filters).json()
+    assert page["total"] == 2 and page["has_more"]
+    assert page["items"][0]["id"] == "after-midnight"
+    second = client.get(url, params={**filters, "offset": 1}).json()["items"][0]
+    assert second["id"] == "at-midnight"
+    assert second["added_at"] == "2026-11-17T16:00:00Z"
+    previous = client.get(url, params={"added_day": "2026-11-17"}).json()
+    assert [item["id"] for item in previous["items"]] == ["before-midnight"]
+    directory = client.get("/api/case-days", params={"limit": 1}).json()
+    assert directory["case_total"] == 3 and directory["total"] == 2 and directory["has_more"]
+    assert directory["items"] == [{"day": "2026-11-18", "case_count": 2}]
+    oldest = client.get("/api/case-days", params={"sort": "oldest"}).json()
+    assert [item["day"] for item in oldest["items"]] == ["2026-11-17", "2026-11-18"]
+    matching = client.get("/api/case-days", params={"query": "新工具"}).json()
+    assert matching["items"] == [{"day": "2026-11-18", "case_count": 1}]
+    assert client.get("/api/library/claims", params={"added_day": "2026-11-18"}).status_code == 400
+    assert client.get(url, params={"added_day": "wrong"}).status_code == 422
+
+
+def test_case_added_day_keeps_historical_cases_browsable(tmp_path):
+    path = tmp_path / "db.sqlite"
+    case = CaseDTO(id="old", primary_entity_id="actor", action="发布工具")
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE cases (id TEXT PRIMARY KEY, primary_entity_id TEXT NOT NULL, payload TEXT NOT NULL)")
+        db.execute("INSERT INTO cases VALUES (?, ?, ?)", (case.id, case.primary_entity_id, case.model_dump_json()))
+
+    repo = SQLiteRepository(path)
+    repo.save_case(case)
+    client = TestClient(create_app(repository=SQLiteRepository(path)))
+    assert client.get("/api/library/cases").json()["items"][0]["added_at"] is None
+    assert client.get("/api/library/cases", params={"added_day": "2026-11-18"}).json()["total"] == 0
+    assert client.get("/api/case-days").json()["items"] == [{"day": None, "case_count": 1}]
+    undated = client.get("/api/library/cases", params={"added_day": "undated"}).json()
+    assert [item["id"] for item in undated["items"]] == ["old"]

@@ -6,23 +6,21 @@ import { parseLocation, locationSearch, libraryBrowseParams } from '../src/navig
 const page = items => ({ items, total: items.length, limit: 20, offset: 0, has_more: false })
 const globals = {
   browseDocuments: async () => page([]), browseClaims: async () => page([]), browseCases: async () => page([]), browsePatterns: async () => page([]),
-  libraryBrowseParams, message: String, FilterPicker() {}, Badge() {}, ClaimTags() {}, Empty() {}, Loading() {},
+  libraryBrowseParams, message: String, FilterPicker() {}, Badge() {}, ClaimContext() {}, Empty() {}, Loading() {},
   claimSentence: () => '甲发布工具。', caseSentence: () => '甲发布工具。', promotionMissing: () => '缺少独立来源。',
 }
 
-test('Claim 与 Case 默认只显示搜索和扁平状态，主体来源选择按需打开', async () => {
-  for (const kind of ['claims', 'cases']) {
-    const harness = await componentHarness('../src/library/LibraryPage.tsx', 'LibraryPage', globals)
-    const props = { kind, query: '', filters: {}, page: 1, onNavigate() {} }
-    let tree = harness.render(props)
-    assert.equal(elements(tree, node => node.props?.kind === 'entity' || node.props?.kind === 'document').length, 0)
-    assert.equal(elements(tree, node => node.type === 'aside' || node.type === 'select').length, 0)
-    assert.ok(byText(tree, '主体 / 来源'))
-    byText(tree, '主体 / 来源').props.onClick()
-    tree = harness.render(props)
-    assert.equal(elements(tree, node => node.props?.kind === 'entity' || node.props?.kind === 'document').length, 2)
-    harness.unmount()
-  }
+test('Claim 的主体和来源选择按需打开', async () => {
+  const harness = await componentHarness('../src/library/LibraryPage.tsx', 'LibraryPage', globals)
+  const props = { kind: 'claims', query: '', filters: {}, page: 1, onNavigate() {} }
+  const pickers = tree => elements(tree, node => node.props?.kind === 'entity' || node.props?.kind === 'document')
+  let tree = harness.render(props)
+  assert.equal(pickers(tree).length, 0)
+  assert.equal(elements(tree, node => node.type === 'aside' || node.type === 'select').length, 0)
+  byText(tree, '主体 / 来源').props.onClick()
+  tree = harness.render(props)
+  assert.equal(pickers(tree).length, 2)
+  harness.unmount()
 })
 
 test('相似文本模式与收录日条件可随详情往返，并只提交适用参数', () => {
@@ -44,11 +42,11 @@ test('主导航为单层水平导航，保留采集入口与四类索引', async
 
 test('资料索引按日读取统计，单日按20篇分页，不渲染摘要和统计元数据', async () => {
   const calls = [], opened = []
-  const harness = await componentHarness('../src/library/LibraryPage.tsx', 'DocumentDay', {
+  const harness = await componentHarness('../src/library/LibraryPage.tsx', 'LibraryDay', {
     browseDocuments: async params => { calls.push(params); return { ...page([{id:'d', title:'文章标题', preview:'不要显示摘要', claim_count:42, status:'processed'}]), total: 21, has_more: true } },
     message: String, Loading() {}, Badge() {},
   })
-  const props = { day: {day:'2026-11-18', document_count:21}, query:'文章', filters:{}, expanded:true, documentPage:1, onToggle() {}, onPage: number => opened.push(number), onOpen() {} }
+  const props = { kind:'documents', day:'2026-11-18', count:21, query:'文章', filters:{}, expanded:true, itemPage:1, onToggle() {}, onPage: number => opened.push(number), onOpen() {} }
   harness.render(props)
   await new Promise(resolve => setImmediate(resolve))
   const tree = harness.render(props)
@@ -176,10 +174,10 @@ test('日期目录越界后可回到有效的最后一页', async () => {
 
 test('资料标题保留处理状态，不恢复摘要及Claim或Case数量', async () => {
   const doc = {id:'d', title:'文章标题', status:'pending', preview:'不显示摘要', claim_count:99, case_count:88}
-  const harness = await componentHarness('../src/library/LibraryPage.tsx', 'DocumentDay', {
+  const harness = await componentHarness('../src/library/LibraryPage.tsx', 'LibraryDay', {
     browseDocuments:async () => page([doc]), Badge() {}, Loading() {}, message:String,
   })
-  const props = {day:{day:'2026-11-18', document_count:1}, query:'', filters:{}, expanded:true, documentPage:1, onToggle() {}, onPage() {}, onOpen() {}}
+  const props = {kind:'documents', day:'2026-11-18', count:1, query:'', filters:{}, expanded:true, itemPage:1, onToggle() {}, onPage() {}, onOpen() {}}
   harness.render(props); await new Promise(resolve => setImmediate(resolve)); const tree = harness.render(props)
   assert.ok(byText(tree, '文章标题'))
   assert.equal(elements(tree, n => n.props?.value === 'pending').length, 1)

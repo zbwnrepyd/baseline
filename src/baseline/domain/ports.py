@@ -3,6 +3,7 @@ from typing import Protocol
 
 from baseline.domain.models import (
     BrowsePage,
+    CaseDayPageDTO,
     CaseDTO,
     CaseSummaryDTO,
     ClaimDTO,
@@ -44,12 +45,13 @@ class Repository(Protocol):
         claim_id: str | None = None, case_id: str | None = None,
         entity_id: str | None = None, event_status: str | None = None,
         review_state: str | None = None, source_kind: str | None = None,
-        collection_day: str | None = None,
+        collection_day: str | None = None, added_day: str | None = None,
     ) -> BrowsePage[DocumentSummaryDTO | ClaimSummaryDTO | CaseSummaryDTO | PatternSummaryDTO]: ...
     def browse_document_days(
         self, query: str, limit: int, offset: int, *,
         status: str | None = None, source_kind: str | None = None,
     ) -> DocumentDayPageDTO: ...
+    def browse_case_days(self, limit: int, offset: int, *, oldest_first: bool = False) -> CaseDayPageDTO: ...
     def browse_origin_groups(self, query: str, limit: int, offset: int) -> BrowsePage[OriginGroupDTO]: ...
     def browse_entities(
         self, query: str, limit: int, offset: int, *, entity_id: str | None = None

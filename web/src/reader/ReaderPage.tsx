@@ -25,7 +25,7 @@ import type {
   PatternSummary,
   ReaderPageProps,
 } from '../types'
-import { Badge, ClaimTags, Detail, Empty, Loading, OriginalText, message } from '../ui'
+import { Badge, ClaimContext, Detail, Empty, Loading, OriginalText, message } from '../ui'
 import {
   caseClaimGroups,
   caseSentence,
@@ -416,7 +416,7 @@ export default function ReaderPage({
                                       <><button type="button" className="link" onClick={() => onOpen('claim', claimId)}>
                                         {claimSentence(c)}
                                       </button>
-                                      <ClaimTags claim={c} /></>
+                                      <ClaimContext claim={c} /></>
                                     ) : (
                                       <span className="muted">关联陈述暂不可用</span>
                                     )}
@@ -454,7 +454,7 @@ export default function ReaderPage({
                           <button type="button" className="link" onClick={() => onOpen('claim', c.id)}>
                             {claimSentence(c)}
                           </button>
-                          <ClaimTags claim={c} />
+                          <ClaimContext claim={c} />
                           {c.evidence.quote && <blockquote>{c.evidence.quote}</blockquote>}
                         </li>
                       ))}
@@ -568,12 +568,8 @@ export default function ReaderPage({
         <article>
           <header className="reader-header">
             <h2>{claimSentence(claim)}</h2>
-            <div className="reader-meta">
-              <Badge value={claim.review_state} />
-              <ClaimTags claim={claim} />
-              {claim.event_time && <span>{claim.event_time}</span>}
-              {claim.source_section === 'comment' && <span>评论来源 · {claim.speaker || '发言者未确认'}</span>}
-            </div>
+            <ClaimContext claim={claim} />
+            {claim.source_section === 'comment' && <div className="reader-meta">评论来源 · {claim.speaker || '发言者未确认'}</div>}
           </header>
 
           <div className="reader-body">
@@ -587,6 +583,7 @@ export default function ReaderPage({
 
             <section className="detail-section">
               <h3>主体修正</h3>
+              {claim.review_state === 'needs_review' && !claim.subject.entity_id && <p className="hint">主体待确认。</p>}
               <p className="hint">原文称呼：{claim.subject.text}</p>
               <form className="inline-form" onSubmit={event => { event.preventDefault(); const name = subjectValue.trim(); if (name) void saveSubject(name) }}>
                 <label>解析主体<input required value={subjectValue} onChange={event => setSubjectValue(event.target.value)} /></label>
@@ -675,7 +672,7 @@ export default function ReaderPage({
                             <button type="button" className="link" onClick={() => onOpen('claim', claimId)}>
                               {claimSentence(c)}
                             </button>
-                            <ClaimTags claim={c} />
+                            <ClaimContext claim={c} />
                             <blockquote>{c.evidence.quote}</blockquote>
                           </>
                         ) : (

@@ -6,7 +6,6 @@ export function patternText(pattern: Pattern): string
 export function patternNeedsDiscovery(pattern: Pattern): boolean
 export function patternSubjects(pattern: Pattern): string[]
 export function currentPatterns(patterns: Pattern[]): Pattern[]
-export function eventStatusLabel(status?: string | null): string
 export function caseClaimGroups(item: Case): { role: string; label: string; ids: string[] }[]
 export function caseIncludesClaim(item: Case, claimId: string): boolean
 export function promotionCheckText(check: PromotionCheck): string

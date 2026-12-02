@@ -28,10 +28,6 @@ export function currentPatterns(patterns) {
   return patterns.filter(pattern => !['superseded', 'archived'].includes(pattern.status))
 }
 
-export function eventStatusLabel(status) {
-  return { actual: '已发生', planned: '计划中', negated: '未发生', uncertain: '状态不明' }[status] ?? '事件状态未标注'
-}
-
 export function caseClaimGroups(item) {
   return [
     { role: 'action', label: '行动依据', ids: item.action_claim_ids },

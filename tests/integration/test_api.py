@@ -1,3 +1,4 @@
+import httpx
 from fastapi.testclient import TestClient
 
 from baseline.domain.models import ClaimDTO, DocumentDTO, EntityRef, Evidence, ExtractionResult
@@ -59,6 +60,179 @@ def test_api_imports_text_and_deduplicates_content(tmp_path):
     assert duplicate.status_code == 201
     assert first.json()["id"] == duplicate.json()["id"]
     assert len(client.get("/api/documents").json()) == 1
+
+
+def test_arbitrary_material_imports_cited_pages_without_report_format(tmp_path, monkeypatch):
+    from baseline.api.server import create_app
+
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    url = "https://news.example/notes"
+    html = _source_page("原报道", url, "原文说公司推出了这项产品。")
+    monkeypatch.setattr(httpx, "get", lambda url, **_: httpx.Response(
+        200, text=html, request=httpx.Request("GET", url),
+    ))
+    repo = SQLiteRepository(tmp_path / "brief.sqlite3")
+    client = TestClient(create_app(repository=repo))
+    response = client.post("/api/documents", json={
+        "text": f"产品 brief\n先记两个想法。相关报道见 [原网页]({url})。", "resolve_sources": True,
+    })
+
+    item, = response.json()["items"]
+    assert item["source_url"] == url and item["error"] is None
+    assert repo.get_document(item["document_id"]).raw_text.startswith("原报道")
+    assert len(repo.list_documents()) == 1
+
+
+def test_unlinked_transcript_searches_then_imports_only_quoted_match(tmp_path, monkeypatch):
+    import json
+
+    from baseline.api.server import create_app
+
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "fixture")
+    monkeypatch.setenv("MODEL_BASE_URL", "https://model.example")
+    monkeypatch.setenv("MODEL_NAME", "fixture")
+    good = "https://news.example/original"
+    wrong = "https://news.example/other"
+    quote = "Acme released an invoicing API in September."
+
+    def get(url, **kwargs):
+        request = httpx.Request("GET", url)
+        if url == "https://api.search.brave.com/res/v1/web/search":
+            assert kwargs["params"]["q"] == "Acme invoicing API September"
+            return httpx.Response(200, request=request, json={"web": {"results": [
+                {"url": wrong}, {"url": good},
+            ]}})
+        html = _source_page("新闻", url, quote if url == good else "An unrelated article about a game.")
+        return httpx.Response(200, text=html, request=request)
+
+    replies = iter([
+        {"leads": [{"question": "Acme 是否上线账单 API？", "query": "Acme invoicing API September", "terms": ["Acme", "invoicing"]}]},
+        {"matches": [{"candidate": 0, "quote": "invented quote", "relation": "support"},
+                     {"candidate": 1, "quote": quote, "relation": "support"}]},
+    ])
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(httpx, "post", lambda url, **_: httpx.Response(
+        200, request=httpx.Request("POST", url), json={"choices": [
+            {"message": {"content": json.dumps(next(replies))}},
+        ]},
+    ))
+    repo = SQLiteRepository(tmp_path / "transcript.sqlite3")
+    response = TestClient(create_app(repository=repo)).post("/api/documents", json={
+        "text": "语音转文字：嗯，Acme 好像九月份发布了收费账单 API，查一下。", "resolve_sources": True,
+    })
+    item, = response.json()["items"]
+    assert item["source_url"] == good and item["quote"] == quote
+    assert len(repo.list_documents()) == 1
+
+
+def test_unresolved_input_is_reported_without_saving_a_summary(tmp_path, monkeypatch):
+    from baseline.api.server import create_app
+
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    repo = SQLiteRepository(tmp_path / "unresolved.sqlite3")
+    response = TestClient(create_app(repository=repo)).post("/api/documents", json={
+        "text": "我的新想法：把单人团队的手工任务合并起来。", "resolve_sources": True,
+    })
+    item, = response.json()["items"]
+    assert item["document_id"] is None and item["error"]
+    assert repo.list_documents() == []
+
+
+def test_pdf_upload_resolves_clickable_references_without_text_pasting(tmp_path, monkeypatch):
+    from base64 import b64encode
+    from io import BytesIO
+
+    from pypdf import PdfWriter
+    from pypdf.annotations import Link
+
+    from baseline.api.server import create_app
+
+    url = "https://news.example/pdf-reference"
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.add_annotation(0, Link(rect=(0, 0, 80, 30), url=url))
+    output = BytesIO()
+    writer.write(output)
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+    monkeypatch.setattr(httpx, "get", lambda url, **_: httpx.Response(
+        200, text=_source_page("PDF 引用的原报道", url, "这段原文来自报告中的引用。"),
+        request=httpx.Request("GET", url),
+    ))
+    repo = SQLiteRepository(tmp_path / "pdf.sqlite3")
+    response = TestClient(create_app(repository=repo)).post("/api/documents", json={
+        "title": "产品研究.pdf", "pdf_base64": b64encode(output.getvalue()).decode(),
+        "resolve_sources": True,
+    })
+    assert response.status_code == 201, response.text
+    item, = response.json()["items"]
+    assert item["source_url"] == url and item["error"] is None
+    assert "这段原文来自报告中的引用" in repo.get_document(item["document_id"]).raw_text
+
+
+def test_api_imports_daily_sources_with_partial_results_and_stable_ids(tmp_path, monkeypatch):
+    from baseline.api.server import create_app
+    from baseline.ingest import import_text
+    from baseline.ingest.sources import fetch_article
+
+    first_url = "https://www.founderland.ai/articles/light-anchor-launches-abc"
+    second_url = "https://news.example/second"
+    pages = {
+        "https://www.founderland.ai/sitemap.xml": (
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            f"<url><loc>{first_url}</loc><lastmod>2026-11-27</lastmod></url></urlset>"
+        ),
+        first_url: _source_page(
+            "Light Anchor opens a brand", first_url, "Light Anchor began shipping products.",
+        ),
+        second_url: _source_page(
+            "第二家公司公告", second_url, "第二家公司向现有客户推出了新的产品。",
+        ),
+    }
+
+    def fetch(url, **kwargs):
+        clean_url = str(url).split("?", 1)[0]
+        return httpx.Response(200, text=pages[clean_url], request=httpx.Request("GET", str(url)))
+
+    monkeypatch.setattr("baseline.ingest.sources.httpx.get", fetch)
+    repo = SQLiteRepository(tmp_path / "daily.sqlite3")
+    earlier_text = f"November 27, 2026\n\n{fetch_article(first_url).text}"
+    legacy = import_text(repo, "早期导入", earlier_text, first_url.replace("www.", ""))
+    repo.update_document(legacy.model_copy(update={"published_at": "2026-11-27"}))
+    annotated = f"这是我的摘要。\n\n{fetch_article(second_url).text}"
+    summary = import_text(repo, "手工附注", annotated, second_url)
+    client = TestClient(create_app(repository=repo))
+    body = {"resolve_sources": True, "text": f"""
+# 全球初创公司关键商业决策日报｜2026-11-28
+### **01｜Light Anchor：经营消费品牌**
+来源：Founderland，2026-11-27。
+### **02｜第二家公司：推出产品**
+来源：[原始报道]({second_url}?utm_source=daily)，2026-11-27。
+### **03｜第三家公司：扩大范围**
+来源：尚无索引的媒体，2026-11-27。
+"""}
+    response = client.post("/api/documents", json=body)
+    assert response.status_code == 201, response.text
+    first, second, missing = response.json()["items"]
+    assert first["document_id"] == legacy.id
+    assert repo.get_document(first["document_id"]).raw_text == legacy.raw_text
+    assert second["document_id"] != summary.id
+    assert second["status"] == "pending"
+    assert second["source_url"] == second_url
+    assert missing["document_id"] is None and missing["error"]
+    document = client.get(f"/api/documents/{second['document_id']}").json()
+    assert document["published_at"] == "2026-11-27"
+    assert "第二家公司向现有客户推出了新的产品。" in document["raw_text"]
+    assert document["title"] == "第二家公司公告"
+    assert client.post("/api/documents", json=body).json() == response.json()
+    assert len(repo.list_documents()) == 3
+
+
+def _source_page(title, url, paragraph):
+    return (
+        f'<html><head><title>{title}</title><link rel="canonical" href="{url}">'
+        '<meta property="article:published_time" content="2026-11-27T08:00:00Z"></head>'
+        f"<body><article><h1>{title}</h1><p>{paragraph * 12}</p></article></body></html>"
+    )
 
 
 def test_case_and_pattern_lists_can_read_beyond_first_page(tmp_path):
